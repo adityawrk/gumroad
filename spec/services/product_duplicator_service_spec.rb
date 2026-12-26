@@ -513,6 +513,61 @@ describe ProductDuplicatorService do
     end
   end
 
+  describe "call schedule" do
+    let(:seller) { create(:user, :eligible_for_service_products, timezone: "UTC") }
+    let(:product) { create(:call_product, user: seller, call_availabilities: []) }
+    let(:monday) { Date.new(2027, 1, 4) }
+
+    around { |example| travel_to(Time.utc(2027, 1, 1, 12)) { example.run } }
+
+    before do
+      create(:call_availability, call: product, start_time: Time.utc(2027, 1, 6, 13), end_time: Time.utc(2027, 1, 6, 15))
+      create(:call_availability_rule, call: product, day_of_week: 1, start_time: "09:00", end_time: "17:00")
+      create(:call_availability_exception, call: product, date: monday)
+      product.call_limitation_info.update!(minimum_notice_in_minutes: 2.days.in_minutes, maximum_calls_per_day: 2)
+    end
+
+    it "offers buyers the same times as the original call" do
+      source_times = product.reload.remaining_call_availabilities
+
+      duplicate_product = described_class.new(product.id).duplicate
+
+      expect(source_times.first).to eq(start_time: Time.utc(2027, 1, 6, 13), end_time: Time.utc(2027, 1, 6, 15))
+      expect(source_times.second).to eq(start_time: Time.utc(2027, 1, 11, 9), end_time: Time.utc(2027, 1, 11, 17))
+      expect(duplicate_product.remaining_call_availabilities).to eq(source_times)
+    end
+
+    it "keeps the minimum notice and daily maximum" do
+      duplicate_product = described_class.new(product.id).duplicate
+
+      expect(duplicate_product.call_limitation_info).to have_attributes(minimum_notice_in_minutes: 2.days.in_minutes, maximum_calls_per_day: 2)
+      expect(CallLimitationInfo.where(call_id: duplicate_product.id).count).to eq(1)
+    end
+
+    it "keeps a minimum notice the seller cleared" do
+      product.call_limitation_info.update!(minimum_notice_in_minutes: nil, maximum_calls_per_day: nil)
+
+      duplicate_product = described_class.new(product.id).duplicate
+
+      expect(duplicate_product.call_limitation_info).to have_attributes(minimum_notice_in_minutes: nil, maximum_calls_per_day: nil)
+    end
+
+    it "gives the copy its own rows, so editing it leaves the original's schedule alone" do
+      duplicate_product = described_class.new(product.id).duplicate
+
+      duplicate_product.call_availabilities.sole.destroy!
+      duplicate_product.call_availability_rules.sole.destroy!
+      duplicate_product.call_availability_exceptions.sole.destroy!
+      duplicate_product.call_limitation_info.update!(maximum_calls_per_day: 5)
+
+      product.reload
+      expect(product.call_availabilities.sole.start_time).to eq(Time.utc(2027, 1, 6, 13))
+      expect(product.call_availability_rules.sole).to have_attributes(day_of_week: 1, start_time: "09:00", end_time: "17:00")
+      expect(product.call_availability_exceptions.sole.date).to eq(monday)
+      expect(product.call_limitation_info.maximum_calls_per_day).to eq(2)
+    end
+  end
+
   describe "prices" do
     it "handles products with rental prices" do
       product.is_recurring_billing = false
