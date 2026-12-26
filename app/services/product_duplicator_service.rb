@@ -55,6 +55,7 @@ class ProductDuplicatorService
         duplicate_product_taggings
         duplicate_skus # Copy skus before variant categories and variants
         duplicate_variant_categories_and_variants
+        duplicate_call_schedule
         duplicate_preorder_link
         duplicate_third_party_analytics
         duplicate_shipping_destinations
@@ -307,6 +308,26 @@ class ProductDuplicatorService
 
         duplicate_variant.product_files << duplicate_product_file
       end
+    end
+
+    # Without these rows the copy offers no times, and its booking limits fall back to the
+    # defaults `Link` creates: three hours' notice and no daily maximum.
+    def duplicate_call_schedule
+      return unless product.native_type == Link::NATIVE_TYPE_CALL
+
+      [product.call_availabilities, product.call_availability_rules, product.call_availability_exceptions].each do |records|
+        records.each do |record|
+          new_record = record.dup
+          new_record.call = duplicated_product
+          new_record.save!
+        end
+      end
+
+      return if product.call_limitation_info.nil?
+
+      duplicated_product.call_limitation_info.update!(
+        product.call_limitation_info.slice(:minimum_notice_in_minutes, :maximum_calls_per_day)
+      )
     end
 
     def duplicate_preorder_link
