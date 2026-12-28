@@ -182,9 +182,14 @@ export default function AffiliatesNew() {
           }}
           onUpdateDestinationUrl={(value) => setData("affiliate", { ...data.affiliate, destination_url: value })}
           onUpdateProduct={(productId, updates) => {
+            const products = data.affiliate.products.map((p) => (p.id === productId ? { ...p, ...updates } : p));
             setData("affiliate", {
               ...data.affiliate,
-              products: data.affiliate.products.map((p) => (p.id === productId ? { ...p, ...updates } : p)),
+              products,
+              // With this on, the server ignores each product's own switch and commission.
+              apply_to_all_products:
+                data.affiliate.apply_to_all_products &&
+                products.every((p) => p.enabled && p.fee_percent === data.affiliate.fee_percent),
             });
           }}
         />
