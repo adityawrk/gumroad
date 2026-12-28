@@ -20,8 +20,9 @@ class UtmLinkVisitRecorder
     # this can miss a duplicate and turn a buyer-facing GET into a validation error.
     # Deterministically pick the oldest alive duplicate because nullable unique-index
     # columns can allow duplicate rows, and splitting visits would fragment stats.
+    # Profile and subscribe links have no target_resource_id, so only seller_id tells them apart.
     utm_link = UtmLink.alive
-      .where(utm_params.merge(target_resource_type:, target_resource_id:))
+      .where(utm_params.merge(seller_id: seller.id, target_resource_type:, target_resource_id:))
       .order(:id)
       .first_or_initialize
 
