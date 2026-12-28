@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type Workflow, type WorkflowFormContext } from "$app/types/workflow";
 import { assertDefined } from "$app/utils/assert";
+import { cast } from "$app/utils/cast";
 
 import { CurrentSellerProvider, type CurrentSeller } from "$app/components/CurrentSeller";
 import WorkflowEmails from "$app/components/WorkflowsPage/WorkflowEmails";
@@ -47,10 +48,16 @@ vi.mock("@rails/activestorage", () => ({
     }
   },
 }));
+type VisitOptions = { onSuccess?: (page: { props: unknown }) => void };
 const submission = vi.hoisted(
-  (): { transform: (() => unknown) | null; patch: ReturnType<typeof vi.fn<(payload: unknown) => void>> } => ({
+  (): {
+    transform: (() => unknown) | null;
+    patch: ReturnType<typeof vi.fn<(payload: unknown) => void>>;
+    options: VisitOptions | null;
+  } => ({
     transform: null,
     patch: vi.fn(),
+    options: null,
   }),
 );
 vi.mock("@inertiajs/react", () => ({
@@ -61,7 +68,10 @@ vi.mock("@inertiajs/react", () => ({
     transform: (transform: () => unknown) => {
       submission.transform = transform;
     },
-    patch: () => submission.patch(submission.transform?.()),
+    patch: (_url: string, options: VisitOptions) => {
+      submission.options = options;
+      submission.patch(submission.transform?.());
+    },
   }),
 }));
 // The preview pane frames the workflow's public URL; letting it load pulls in an iframe fetch
@@ -162,6 +172,7 @@ const previewDisabled = () => screen.getByRole<HTMLButtonElement>("button", { na
 beforeEach(() => {
   submission.patch.mockClear();
   submission.transform = null;
+  submission.options = null;
   uploads.pending.length = 0;
   cdn.hold = false;
   cdn.release.length = 0;
@@ -288,6 +299,59 @@ describe("WorkflowEmails", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("sends the saved ids of new emails on the next save", () => {
+    const installment = assertDefined(workflow.installments[0]);
+    const submittedInstallments = () =>
+      cast<{ workflow: { installments: { id: string; name: string }[] } }>(submission.patch.mock.lastCall?.[0]).workflow
+        .installments;
+    renderEditor();
+
+    // This page counts a month as 30 days and the server as slightly more, so they order these two differently.
+    const addEmail = (name: string, duration: string, period: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Add email" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Duration" }), { target: { value: duration } });
+      fireEvent.change(screen.getByRole("combobox", { name: "Period" }), { target: { value: period } });
+      fireEvent.change(screen.getByPlaceholderText("Subject"), { target: { value: name } });
+      fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
+    };
+    addEmail("Twelve months", "12", "month");
+    addEmail("A year", "365", "day");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(submittedInstallments().map(({ name }) => name)).toEqual(["Hello", "Twelve months", "A year"]);
+
+    submission.options?.onSuccess?.({
+      props: {
+        workflow: {
+          ...workflow,
+          installments: [
+            installment,
+            {
+              ...installment,
+              external_id: "email-3",
+              name: "A year",
+              delayed_delivery_time_duration: 365,
+              delayed_delivery_time_period: "day",
+            },
+            {
+              ...installment,
+              external_id: "email-2",
+              name: "Twelve months",
+              delayed_delivery_time_duration: 12,
+              delayed_delivery_time_period: "month",
+            },
+          ],
+        },
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(submittedInstallments()).toEqual([
+      expect.objectContaining({ id: "email-1", name: "Hello" }),
+      expect.objectContaining({ id: "email-2", name: "Twelve months" }),
+      expect.objectContaining({ id: "email-3", name: "A year" }),
+    ]);
   });
 
   it("labels the email row actions in plain text", () => {

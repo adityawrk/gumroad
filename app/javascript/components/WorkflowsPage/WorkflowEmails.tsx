@@ -107,6 +107,9 @@ const WorkflowEmails = ({ context, workflow }: WorkflowEmailsProps) => {
   const [emails, setEmails] = React.useState<EmailFormState[]>(installmentsToEmails(workflow.installments));
   // Preview state is debounced; saves and reopened rows need the current message.
   const currentMessages = React.useRef(new Map<string, string>());
+  // A new email keeps its temporary id here after it's saved. Sending that id again would make the
+  // server delete the saved email and create a copy, which goes out to past customers a second time.
+  const savedEmailIds = React.useRef(new Map<string, string>());
 
   const form = useForm({});
   const workflowTrigger = determineWorkflowTrigger(workflow);
@@ -195,6 +198,11 @@ const WorkflowEmails = ({ context, workflow }: WorkflowEmailsProps) => {
 
     if (!validate()) return;
 
+    const submittedEmails = emails.map((email) => ({
+      ...email,
+      externalId: savedEmailIds.current.get(email.id) ?? email.id,
+    }));
+
     form.transform(() => ({
       workflow: {
         send_to_past_customers: sendToPastCustomers,
@@ -202,7 +210,7 @@ const WorkflowEmails = ({ context, workflow }: WorkflowEmailsProps) => {
         installments: emails.map((email) => {
           const emailFiles = files.filter((file) => file.email_id === email.id);
           return {
-            id: email.id,
+            id: savedEmailIds.current.get(email.id) ?? email.id,
             name: email.name,
             message: currentMessages.current.get(email.id) ?? email.message,
             time_period: email.delayed_delivery_time_period,
@@ -223,6 +231,23 @@ const WorkflowEmails = ({ context, workflow }: WorkflowEmailsProps) => {
 
     form.patch(Routes.workflow_emails_path(workflow.external_id), {
       only: ["workflow", "flash"],
+      onSuccess: ({ props }) => {
+        const { installments } = cast<{ workflow: Workflow }>(props).workflow;
+        const created = installments.filter(
+          ({ external_id }) => !submittedEmails.some(({ externalId }) => externalId === external_id),
+        );
+        for (const email of submittedEmails) {
+          if (installments.some(({ external_id }) => external_id === email.externalId)) continue;
+          // Emails with the same delay are listed in the order they were created, which is the order they were sent in.
+          const index = created.findIndex(
+            (installment) =>
+              installment.delayed_delivery_time_duration === email.delayed_delivery_time_duration &&
+              installment.delayed_delivery_time_period === email.delayed_delivery_time_period,
+          );
+          const [match] = index === -1 ? [] : created.splice(index, 1);
+          if (match) savedEmailIds.current.set(email.id, match.external_id);
+        }
+      },
     });
   };
 
