@@ -21,7 +21,8 @@ class Checkout::FormController < Sellers::BaseController
     ActiveRecord::Base.transaction do
       current_seller.update!(permitted_params[:user]) if permitted_params[:user]
       if permitted_params[:custom_fields]
-        all_fields = current_seller.custom_fields.to_a
+        # The form doesn't list post-purchase fields, so their absence isn't a request to delete them.
+        all_fields = current_seller.custom_fields.not_is_post_purchase.to_a
         permitted_params[:custom_fields].each do |field|
           existing = all_fields.extract! { _1.external_id == field[:id] }[0] || current_seller.custom_fields.build
           existing.update!(field.except(:id, :products))
