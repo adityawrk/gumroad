@@ -453,6 +453,40 @@ describe UtmLinkTracking, type: :controller do
     end
   end
 
+  context "when another seller has an older profile link with the same UTM parameters" do
+    let(:utm_params) { { utm_source: "facebook", utm_medium: "social", utm_campaign: "summer_sale" } }
+    let!(:other_seller_link) { create(:utm_link, seller: create(:user), target_resource_type: "profile_page", target_resource_id: nil, **utm_params) }
+
+    before do
+      allow(controller).to receive(:root_path).and_return("/")
+      request.host = "#{seller.subdomain}"
+      request.path = "/"
+    end
+
+    it "records the visit on the visited seller's own link", :sidekiq_inline do
+      own_link = create(:utm_link, seller:, target_resource_type: "profile_page", target_resource_id: nil, **utm_params)
+
+      expect { get :action, params: utm_params }.not_to change(UtmLink, :count)
+
+      expect(own_link.reload.total_clicks).to eq(1)
+      expect(other_seller_link.reload.utm_link_visits.count).to eq(0)
+    end
+
+    it "creates a link for the visited seller when they have none" do
+      expect { get :action, params: utm_params }.to change { seller.utm_links.count }.by(1)
+
+      expect(seller.utm_links.last.utm_link_visits.count).to eq(1)
+      expect(other_seller_link.reload.utm_link_visits.count).to eq(0)
+    end
+
+    it "records the visit when the other seller's link is disabled" do
+      other_seller_link.mark_disabled!
+      own_link = create(:utm_link, seller:, target_resource_type: "profile_page", target_resource_id: nil, **utm_params)
+
+      expect { get :action, params: utm_params }.to change { own_link.utm_link_visits.count }.by(1)
+    end
+  end
+
   context "when a matching UTM link is not found" do
     let(:product) { create(:product, user: seller) }
     let(:post) { create(:published_installment, seller:, shown_on_profile: true) }
