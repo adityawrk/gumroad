@@ -540,7 +540,7 @@ class Installment < ApplicationRecord
 
     SentPostEmail.ensure_uniqueness(post: self, email: sale.email, source: sale) do
       recipient = { email: sale.email, purchase: sale, subscription: }
-      recipient[:url_redirect] = generate_url_redirect_for_subscription(sale) if has_files?
+      recipient[:url_redirect] = generate_url_redirect_for_subscription(subscription) if has_files?
       send_email(recipient)
     end
   end

@@ -625,6 +625,20 @@ describe SendWorkflowInstallmentWorker do
       )
       SendWorkflowInstallmentWorker.new.perform(@installment.id, @installment_rule.version, nil, nil, nil, @subscription.id)
     end
+
+    it "sends an email with an attached file, linking to it through the subscription" do
+      @installment.product_files.create!(url: "#{S3_BASE_URL}specs/magic.mp3")
+
+      expect(PostSendgridApi).to receive(:process) do |post:, recipients:, cache:|
+        expect(post).to eq(@installment)
+        expect(cache).to eq({})
+        expect(recipients).to eq([{ email: @sale.email, purchase: @sale, subscription: @subscription, url_redirect: UrlRedirect.last! }])
+      end
+
+      expect do
+        SendWorkflowInstallmentWorker.new.perform(@installment.id, @installment_rule.version, nil, nil, nil, @subscription.id)
+      end.to change { @installment.url_redirects.where(subscription: @subscription).count }.by(1)
+    end
   end
 
   describe "member cancellation reschedules" do
