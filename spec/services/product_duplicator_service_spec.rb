@@ -273,6 +273,31 @@ describe ProductDuplicatorService do
     expect(duplicate_product.variant_categories.alive.first.variants.pluck(:name)).to eq ["Untitled", "Second"]
   end
 
+  it "copies each membership tier's prices" do
+    membership = create(
+      :membership_product_with_preset_tiered_pricing,
+      user: seller,
+      recurrence_price_values: [
+        { "monthly" => { enabled: true, price: 10 }, "yearly" => { enabled: true, price: 100 } },
+        { "monthly" => { enabled: true, price: 25, suggested_price: 40 } },
+      ]
+    )
+    first_tier, second_tier = membership.tiers.to_a
+    second_tier.update!(customizable_price: true)
+    create(:variant_price, variant: second_tier, recurrence: "yearly", price_cents: 200_00, deleted_at: Time.current)
+    price_attributes = ->(tier) { tier.prices.reload.map { [_1.recurrence, _1.price_cents, _1.suggested_price_cents, _1.currency, _1.deleted_at] } }
+    original_attributes = [first_tier, second_tier].map(&price_attributes)
+
+    duplicate_membership = described_class.new(membership.id).duplicate
+
+    first_copy, second_copy = duplicate_membership.tiers.to_a
+    expect(price_attributes.call(first_copy)).to match_array([["monthly", 10_00, nil, "usd", nil], ["yearly", 100_00, nil, "usd", nil]])
+    expect(price_attributes.call(second_copy)).to eq([["monthly", 25_00, 40_00, "usd", nil]])
+    expect(first_copy.customizable_price).to be_falsey
+    expect(second_copy.customizable_price).to eq(true)
+    expect([first_tier, second_tier].map(&price_attributes)).to eq(original_attributes)
+  end
+
   context "duplicating a collab product" do
     before { create(:collaborator, products: [product]) }
 
