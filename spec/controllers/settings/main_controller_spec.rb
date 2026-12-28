@@ -458,6 +458,22 @@ describe Settings::MainController, type: :controller, inertia: true do
           expect(seller.refund_policy.fine_print).to eq("This is a fine print")
         end
 
+        it "removes the fine print when its switch is off, even if the old text is sent" do
+          seller.refund_policy.update!(max_refund_period_in_days: 30, fine_print: "Contact me first")
+
+          put :update, params: { user: { seller_refund_policy: { max_refund_period_in_days: 30, fine_print: "Contact me first", fine_print_enabled: false } } }, as: :json
+          expect(response).to redirect_to(settings_main_path)
+
+          expect(seller.refund_policy.reload.max_refund_period_in_days).to eq(30)
+          expect(seller.refund_policy.fine_print).to be_nil
+        end
+
+        it "saves the fine print when its switch is on" do
+          put :update, params: { user: { seller_refund_policy: { max_refund_period_in_days: 30, fine_print: "Contact me first", fine_print_enabled: true } } }, as: :json
+
+          expect(seller.refund_policy.reload.fine_print).to eq("Contact me first")
+        end
+
         it "rejects fine print that denies refunds with a visible error" do
           enable_fine_print_no_refunds_moderation!
           allow_any_instance_of(OpenAI::Client).to receive(:chat).and_return(
