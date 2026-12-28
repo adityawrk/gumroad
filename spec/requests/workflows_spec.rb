@@ -1668,6 +1668,34 @@ describe("Workflows", js: true, type: :system) do
       expect(@workflow.installments.alive.first.name).to eq("Thank you! (edited)")
     end
 
+    it "keeps a new email when saving again without reloading the page" do
+      visit workflow_emails_path(@workflow.external_id)
+      click_on "Create email"
+      within find_email_row("Untitled") do
+        fill_in "Subject", with: "Thank you!"
+        set_rich_text_editor_input(find("[aria-label='Email message']"), to_text: "An important message")
+        sleep 0.5 # wait for the message editor to update
+      end
+      select_disclosure "Publish" do
+        check "Also send to past customers"
+        click_on "Publish now"
+      end
+      expect(page).to have_alert(text: "Workflow published!")
+      installment = @workflow.installments.sole
+      scheduled_jobs = ScheduleWorkflowInstallmentJob.jobs.size
+
+      within find_email_row("Thank you!") do
+        fill_in "Subject", with: "Thanks a lot!"
+      end
+      click_on "Save changes"
+      expect(page).to have_alert(text: "Changes saved!")
+
+      expect(@workflow.installments.sole).to eq(installment)
+      expect(installment.reload).to be_alive
+      expect(installment.name).to eq("Thanks a lot!")
+      expect(ScheduleWorkflowInstallmentJob.jobs.size).to eq(scheduled_jobs)
+    end
+
     context "when seller name is invalid for email delivery" do
       it "displays warning and prompts user to update the name" do
         # Create a seller with colon in name (simulating legacy data)
