@@ -381,6 +381,29 @@ describe "Affiliates", type: :system, js: true do
         expect(product_affiliate.affiliate_basis_points).to eq 500
       end
 
+      it "keeps changes made to single products after enabling all products" do
+        visit new_affiliate_path
+
+        fill_in "Email", with: new_affiliate_user.email
+        within :table_row, { "Product" => "All products" } do
+          check "Enable all products"
+          fill_in "Commission", with: "20"
+        end
+        within :table_row, { "Product" => product_one.name } do
+          fill_in "Commission", with: "5"
+        end
+        within :table_row, { "Product" => product_two.name } do
+          uncheck "Enable product"
+        end
+        expect(page).to have_unchecked_field("Enable all products")
+        click_on "Add affiliate"
+
+        expect(page).to have_table "Affiliates", with_rows: [{ "Name" => new_affiliate_user.name, "Products" => "2 products", "Commission" => "5% - 20%" }]
+        new_direct_affiliate = DirectAffiliate.find_by!(affiliate_user: new_affiliate_user)
+        expect(new_direct_affiliate.apply_to_all_products).to eq(false)
+        expect(new_direct_affiliate.product_affiliates.pluck(:link_id, :affiliate_basis_points)).to match_array([[product_one.id, 500], [collab_product.id, 2000]])
+      end
+
       it "creates a new affiliate for specific enabled products" do
         visit affiliates_path
         wait_for_ajax
