@@ -109,6 +109,18 @@ describe CollaboratorPresenter do
         max_percent_commission: Collaborator::MAX_PERCENT_COMMISSION,
       )
     end
+
+    it "includes an archived product the collaborator already has" do
+      shared_archived_product = create(:product, user: seller, archived: true)
+      create(:product_affiliate, product: shared_archived_product, affiliate: collaborator, affiliate_basis_points: 25_00)
+
+      products = described_class.new(seller:, collaborator: collaborator.reload).edit_collaborator_props[:form_data][:products]
+
+      expect(products).to include(
+        { id: shared_archived_product.external_id, name: shared_archived_product.name, published: true, has_another_collaborator: false, enabled: true, percent_commission: 25, dont_show_as_co_creator: false }
+      )
+      expect(products.pluck(:id)).not_to include(archived_product.external_id)
+    end
   end
 
   describe "#incoming_collaborator_props" do

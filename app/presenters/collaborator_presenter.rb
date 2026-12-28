@@ -82,8 +82,12 @@ class CollaboratorPresenter
     end
 
     def all_products(apply_to_all_products: true, percent_commission: DEFAULT_PERCENT_COMMISSION, product_affiliates: [], dont_show_as_co_creator: false)
-      seller.products.includes(product_affiliates: :affiliate).visible_and_not_archived.map do |product|
+      seller.products.includes(product_affiliates: :affiliate).visible.filter_map do |product|
         product_affiliate = product.product_affiliates.find_by(affiliate: collaborator)
+        # Saving the form removes the collaborator from products it doesn't list, so an archived
+        # product they already share has to be on it.
+        next if product.archived? && product_affiliate.blank?
+
         has_another_collaborator = product.has_another_collaborator?(collaborator:)
         {
           id: product.external_id,
