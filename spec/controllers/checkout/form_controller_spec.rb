@@ -99,6 +99,19 @@ describe Checkout::FormController do
       expect(flash[:notice]).to eq("Changes saved!")
     end
 
+    it "keeps the post-purchase fields used in product content" do
+      product = create(:product, user: seller)
+      content_field = create(:custom_field, seller:, products: [product], is_post_purchase: true)
+      checkout_field = create(:custom_field, seller:)
+
+      put :update, params: { user: { tipping_enabled: true }, custom_fields: [] }, as: :json
+
+      expect(response).to redirect_to(checkout_form_path)
+      expect(CustomField.exists?(checkout_field.id)).to eq(false)
+      expect(seller.custom_fields.reload).to eq([content_field])
+      expect(product.custom_fields.is_post_purchase).to eq([content_field])
+    end
+
     context "when validation fails" do
       it "redirects with error flash and inertia errors" do
         allow_any_instance_of(CustomField).to receive(:update!).and_raise(
