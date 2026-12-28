@@ -279,6 +279,7 @@ class ProductDuplicatorService
           end
           new_variant.save!
 
+          duplicate_variant_prices(original_variant: variant, duplicate_variant: new_variant)
           duplicate_rich_content(original_entity: variant, duplicate_entity: new_variant)
         end
       end
@@ -294,6 +295,14 @@ class ProductDuplicatorService
         new_sku.subscription_price_change_message = nil
         duplicate_variant_product_files(original_variant: sku, duplicate_variant: new_sku)
         new_sku.save!
+      end
+    end
+
+    def duplicate_variant_prices(original_variant:, duplicate_variant:)
+      original_variant.prices.alive.each do |price|
+        new_price = price.dup
+        new_price.variant = duplicate_variant
+        new_price.save!
       end
     end
 
