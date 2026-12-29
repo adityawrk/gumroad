@@ -1935,6 +1935,7 @@ class LinksController < ApplicationController
       set_analytics_meta_tags
       set_meta_tag(title: @product.name)
       set_product_page_meta(@product)
+      set_cover_preload_meta_tags(@product)
       set_custom_styles_meta_tag(@product.user.seller_profile)
       set_default_font_preload_meta_tag(@product.user.seller_profile)
       @body_id               = "product_page"
