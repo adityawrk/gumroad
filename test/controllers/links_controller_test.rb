@@ -5952,6 +5952,71 @@ class LinksControllerShowTest < ActionController::TestCase
     assert_select "link[rel=preload][as=font]", count: 0
   end
 
+  def image_preloads
+    Nokogiri::HTML(response.body).css("head link[rel=preload][as=image]").map { |link| [link["href"], link["media"]] }
+  end
+
+  def stub_resized_cover_urls
+    AssetPreview.any_instance.stubs(:url).with { |options = {}| options[:style] != :original }.returns("https://files.example.com/resized.png")
+    AssetPreview.any_instance.stubs(:url).with(style: :original).returns("https://files.example.com/original.png")
+  end
+
+  test "GET show preloads only the first cover, in the size each window shows" do
+    product = create_product(user: @user)
+    3.times { create_asset_preview(link: product) }
+    stub_resized_cover_urls
+
+    get :show, params: { id: product.unique_permalink }
+
+    assert_response :success
+    assert_equal [
+      ["https://files.example.com/resized.png", "(max-width: 1071px)"],
+      ["https://files.example.com/original.png", "(min-width: 1072px)"],
+    ], image_preloads
+  end
+
+  test "GET show preloads only the resized cover when the original fits in the cover panel" do
+    product = create_product(user: @user)
+    create_asset_preview(link: product)
+    AssetPreview.any_instance.stubs(:width).returns(PageMeta::Product::MAX_COVER_PANEL_WIDTH)
+    stub_resized_cover_urls
+
+    get :show, params: { id: product.unique_permalink }
+
+    assert_equal [["https://files.example.com/resized.png", nil]], image_preloads
+  end
+
+  test "GET show preloads only the resized cover for a layout with a narrow cover column" do
+    Feature.activate_user(:product_layouts, @user)
+    product = create_product(user: @user, product_layout: "side")
+    create_asset_preview(link: product)
+    stub_resized_cover_urls
+
+    get :show, params: { id: product.unique_permalink }
+
+    assert_equal [["https://files.example.com/resized.png", nil]], image_preloads
+  end
+
+  test "GET show preloads a cover without a resized copy once" do
+    product = create_product(user: @user)
+    create_asset_preview_gif(link: product)
+
+    get :show, params: { id: product.unique_permalink }
+
+    assert_equal [[product.main_preview.url, nil]], image_preloads
+  end
+
+  test "GET show preloads no image when the first cover is not an image" do
+    product = create_product(user: @user)
+    create_asset_preview_youtube(link: product)
+    create_asset_preview(link: product)
+
+    get :show, params: { id: product.unique_permalink }
+
+    assert_response :success
+    assert_empty image_preloads
+  end
+
   test "GET show does not set no index header by default" do
     product = create_product(user: @user)
     get :show, params: { id: product.unique_permalink }

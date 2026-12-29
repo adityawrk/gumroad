@@ -139,6 +139,19 @@ describe SubscriptionsController do
         end
       end
 
+      context "when the product has covers" do
+        render_views
+
+        it "does not preload them, because the page shows none" do
+          create(:asset_preview, link: @subscription.link)
+          sign_in subscriber
+          get :manage, params: { id: @subscription.external_id }
+
+          expect(response).to be_successful
+          expect(Nokogiri::HTML(response.body).css('link[rel="preload"][as="image"]')).to be_empty
+        end
+      end
+
       context "when the user is signed in" do
         it "renders the manage page" do
           sign_in subscriber

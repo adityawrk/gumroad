@@ -10,6 +10,12 @@ module PageMeta::Product
   DEMO_PLAYER_CARD_WIDTH = 640
   DEMO_PLAYER_CARD_HEIGHT = 480
 
+  # From this viewport width a classic page's cover panel is wider than the resized cover, so
+  # Covers/Image.tsx shows the original there.
+  ORIGINAL_COVER_MIN_VIEWPORT_WIDTH = 1072
+  # The widest that panel gets. An original no wider than this is never shown on a wide window.
+  MAX_COVER_PANEL_WIDTH = 1170
+
   private
     def set_product_page_meta(product)
       product_description = product.description.present? ? product.plaintext_description : "Available on Gumroad"
@@ -55,10 +61,6 @@ module PageMeta::Product
 
       set_twitter_meta(product, product_description:)
 
-      product.display_asset_previews.select { |asset| asset.file.image? }.each do |asset|
-        set_meta_tag(tag_name: "link", rel: "preload", as: "image", href: asset.url)
-      end
-
       # The page imports the calendar after it mounts, where it would wait behind the description's
       # editor. Only call products show a calendar, so only they fetch it with the page's scripts.
       if product.native_type == Link::NATIVE_TYPE_CALL
@@ -71,6 +73,31 @@ module PageMeta::Product
       if (structured_data = product.structured_data(host: custom_domain_host_for_meta(product))).any?
         set_meta_tag(tag_name: "script", type: "application/ld+json", inner_content: structured_data, head_key: "structured-data")
       end
+    end
+
+    # The browser only finds the cover once the page's scripts have run, so the head asks for it early.
+    # Just the first one: the others are off-screen, and Covers loads them as the buyer reaches them.
+    def set_cover_preload_meta_tags(product)
+      cover = product.main_preview
+      return unless cover&.file&.image?
+
+      resized_url = cover.url
+      original_url = cover.url(style: :original)
+      if resized_url == original_url || !original_cover_shown_on_desktop?(product, cover)
+        set_meta_tag(tag_name: "link", rel: "preload", as: "image", href: resized_url)
+      else
+        set_meta_tag(tag_name: "link", rel: "preload", as: "image", href: resized_url,
+                     media: "(max-width: #{ORIGINAL_COVER_MIN_VIEWPORT_WIDTH - 1}px)")
+        set_meta_tag(tag_name: "link", rel: "preload", as: "image", href: original_url,
+                     media: "(min-width: #{ORIGINAL_COVER_MIN_VIEWPORT_WIDTH}px)")
+      end
+    end
+
+    # The other layouts put the cover in a column narrower than the resized cover.
+    def original_cover_shown_on_desktop?(product, cover)
+      return false if product.layouts_enabled? && product.product_layout != "classic"
+
+      cover.width.to_i > MAX_COVER_PANEL_WIDTH
     end
 
     # The host search engines should index this product under, or nil to keep Link#long_url's
