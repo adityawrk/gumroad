@@ -279,6 +279,24 @@ describe ProductDuplicatorService do
     expect(duplicate_product.variant_categories.alive.first.variants.pluck(:name)).to eq ["Untitled", "Second"]
   end
 
+  it "keeps a discount code limited to the same versions of the copy" do
+    course = create(:product_with_digital_versions, user: seller, price_cents: 10_00)
+    basic, pro = course.alive_variants.to_a
+    limited_code = create(:offer_code, code: "basic", user: seller, products: [course], variants: [basic])
+    unlimited_code = create(:offer_code, code: "any", user: seller, products: [course])
+
+    duplicate_course = described_class.new(course.id).duplicate
+
+    basic_copy, pro_copy = duplicate_course.alive_variants.to_a
+    limited_code.reload
+    expect(limited_code.applicable_to_variants?(duplicate_course, [basic_copy])).to eq(true)
+    expect(limited_code.applicable_to_variants?(duplicate_course, [pro_copy])).to eq(false)
+    expect(limited_code.applicable_to_variants?(course, [basic])).to eq(true)
+    expect(limited_code.applicable_to_variants?(course, [pro])).to eq(false)
+    expect(limited_code.variants).to match_array([basic, basic_copy])
+    expect(unlimited_code.reload.variants).to be_empty
+  end
+
   context "duplicating a collab product" do
     before { create(:collaborator, products: [product]) }
 

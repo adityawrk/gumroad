@@ -20,6 +20,9 @@ class ProductDuplicatorService
     # the new product file external IDs like:
     # { "old_product_file_external_id" => "new_product_file_external_id" }
     @product_file_external_ids_mapping = {}
+
+    # Maps the IDs of the original variants and SKUs to their copies.
+    @duplicated_variants_by_original_id = {}
   end
 
   def duplicate
@@ -55,6 +58,7 @@ class ProductDuplicatorService
         duplicate_product_taggings
         duplicate_skus # Copy skus before variant categories and variants
         duplicate_variant_categories_and_variants
+        limit_offer_codes_to_duplicated_variants
         duplicate_preorder_link
         duplicate_third_party_analytics
         duplicate_shipping_destinations
@@ -91,7 +95,7 @@ class ProductDuplicatorService
   end
 
   private
-    attr_reader :product_file_external_ids_mapping
+    attr_reader :product_file_external_ids_mapping, :duplicated_variants_by_original_id
 
     def set_recently_duplicated_product
       REDIS_STORAGE_NS.setex(product.id, TIMEOUT_FOR_DUPLICATE_PRODUCT_CACHE, duplicated_product.id)
@@ -243,6 +247,14 @@ class ProductDuplicatorService
       duplicated_product.offer_codes = product.offer_codes
     end
 
+    # A code limited to some versions names them by ID, and a product with none of its versions
+    # named is discounted in full. Without the copies' IDs the code would cover the whole copy.
+    def limit_offer_codes_to_duplicated_variants
+      product.offer_codes.each do |offer_code|
+        offer_code.variants << offer_code.restricted_variants_for(product).filter_map { duplicated_variants_by_original_id[_1.id] }
+      end
+    end
+
     def duplicate_product_taggings
       product.product_taggings.each do |product_tagging|
         new_product_tagging = product_tagging.dup
@@ -278,6 +290,7 @@ class ProductDuplicatorService
             new_variant.skus << new_sku
           end
           new_variant.save!
+          duplicated_variants_by_original_id[variant.id] = new_variant
 
           duplicate_rich_content(original_entity: variant, duplicate_entity: new_variant)
         end
@@ -294,6 +307,7 @@ class ProductDuplicatorService
         new_sku.subscription_price_change_message = nil
         duplicate_variant_product_files(original_variant: sku, duplicate_variant: new_sku)
         new_sku.save!
+        duplicated_variants_by_original_id[sku.id] = new_sku
       end
     end
 
