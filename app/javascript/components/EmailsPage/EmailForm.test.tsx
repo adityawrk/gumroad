@@ -481,6 +481,18 @@ describe("EmailForm unsaved-changes guard", () => {
     await waitFor(() => expect(unload()).toBe(false));
   });
 
+  it("shows the publish date on the seller's clock", async () => {
+    const timeZone = seller.timeZone;
+    seller.timeZone = { name: "America/Los_Angeles", offset: -28800 };
+    try {
+      // 8 PM on July 10 for the seller, already July 11 in UTC.
+      renderForm({ ...savedRecord, display_type: "published", published_at: "2026-07-11T03:00:00Z" });
+      expect((await screen.findByPlaceholderText<HTMLInputElement>("Publish date")).value).toBe("2026-07-10");
+    } finally {
+      seller.timeZone = timeZone;
+    }
+  });
+
   it("does not warn after saving a new publish date on a published email", async () => {
     const published: Installment = { ...savedRecord, display_type: "published", published_at: "2026-08-01T12:00:00Z" };
     const view = renderForm(published);
