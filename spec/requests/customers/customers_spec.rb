@@ -1132,6 +1132,20 @@ describe "Sales page", type: :system, js: true do
 
         expect(purchase2.subscription.reload.cancelled_at).to_not be_nil
       end
+
+      it "allows cancelling a subscription while its latest payment has failed" do
+        create(:membership_purchase, link: membership, seller:, subscription: purchase2.subscription, is_original_subscription_purchase: false, purchase_state: "failed")
+        visit customer_sale_path(purchase2.external_id)
+
+        expect(page).to have_text("Failure pending")
+        expect(page).to_not have_text("Inactive")
+        click_on "Cancel subscription"
+        within_modal("Cancel subscription") { click_on "Cancel subscription" }
+
+        expect(page).to have_alert(text: "Changes saved!")
+        expect(purchase2.subscription.reload.cancelled_at).to_not be_nil
+        expect(purchase2.subscription.cancelled_by_buyer).to eq(false)
+      end
     end
 
     describe "ping" do

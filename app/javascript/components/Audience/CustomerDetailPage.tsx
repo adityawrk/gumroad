@@ -220,7 +220,11 @@ const CustomerDetailPage = ({
       {subscription?.is_installment_plan ? <Pill size="small">Installments</Pill> : null}
       {subscription && !subscription.is_installment_plan && subscription.status !== "alive" ? (
         <Pill size="small">
-          {subscription.status === "payment_method_update_required" ? "Payment update required" : "Inactive"}
+          {subscription.status === "payment_method_update_required"
+            ? "Payment update required"
+            : subscription.status === "pending_failure"
+              ? "Failure pending"
+              : "Inactive"}
         </Pill>
       ) : null}
     </>
@@ -715,7 +719,9 @@ const CustomerDetailPage = ({
             </section>
           </Card>
         ) : null}
-        {subscription?.status === "alive" || subscription?.status === "payment_method_update_required" ? (
+        {subscription?.status === "alive" ||
+        subscription?.status === "payment_method_update_required" ||
+        subscription?.status === "pending_failure" ? (
           <div className="break-inside-avoid">
             <SubscriptionCancellationSection
               isInstallmentPlan={subscription.is_installment_plan}
