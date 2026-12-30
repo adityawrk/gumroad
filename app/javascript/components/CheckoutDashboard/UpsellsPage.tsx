@@ -106,6 +106,7 @@ export type Product = {
   name: string;
   has_multiple_versions: boolean;
   native_type: ProductNativeType;
+  currency_type: CurrencyCode;
   affiliate_offer?: { seller_name: string; commission_percentage: number | null };
 };
 
@@ -770,6 +771,11 @@ const Form = ({
   ].filter(({ id }) => id !== offeredProductId.value);
   const affiliateOffer = isCrossSell ? offeredOption?.affiliate_offer : undefined;
   const isSavedProduct = offeredProductId.value === upsell?.product.id;
+  // An archived product is missing from `products` but its upsell can still be edited.
+  const offeredCurrency =
+    products.find(({ id }) => id === offeredProductId.value)?.currency_type ??
+    (isSavedProduct ? upsell?.product.currency_type : undefined) ??
+    "usd";
   const savedOffer = isCrossSell && isSavedProduct && !foundProduct ? upsell.affiliate_offer : undefined;
   const refusal = savedOffer && isCopy ? getRefusal(savedOffer) : null;
   const hiddenReason = savedOffer && !refusal ? getHiddenReason(savedOffer) : null;
@@ -1300,7 +1306,7 @@ const Form = ({
                       ) : null
                     ) : discount ? (
                       <Dropdown>
-                        <DiscountInput discount={discount} setDiscount={setDiscount} currencyCode="usd" />
+                        <DiscountInput discount={discount} setDiscount={setDiscount} currencyCode={offeredCurrency} />
                       </Dropdown>
                     ) : null}
                   </Details>

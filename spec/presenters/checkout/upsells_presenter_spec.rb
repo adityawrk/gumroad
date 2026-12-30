@@ -103,13 +103,15 @@ describe Checkout::UpsellsPresenter do
                      id: product1.external_id,
                      name: product1.name,
                      has_multiple_versions: true,
-                     native_type: product1.native_type
+                     native_type: product1.native_type,
+                     currency_type: "usd",
                    },
                    {
                      id: product2.external_id,
                      name: product2.name,
                      has_multiple_versions: true,
-                     native_type: product2.native_type
+                     native_type: product2.native_type,
+                     currency_type: "usd",
                    }
                  ]
                })
@@ -148,7 +150,7 @@ describe Checkout::UpsellsPresenter do
 
       Feature.activate_user(:affiliate_cross_sells, seller)
       expect(presenter.upsells_props[:products].select { _1[:affiliate_offer] })
-        .to eq([{ id: affiliated_product.external_id, name: affiliated_product.name, has_multiple_versions: false, native_type: "digital", affiliate_offer: { seller_name: "Owner", commission_percentage: 3 } }])
+        .to eq([{ id: affiliated_product.external_id, name: affiliated_product.name, has_multiple_versions: false, native_type: "digital", currency_type: "usd", affiliate_offer: { seller_name: "Owner", commission_percentage: 3 } }])
     end
 
     it "lists the commission each affiliated product pays" do

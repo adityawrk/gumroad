@@ -38,6 +38,7 @@ class Checkout::UpsellsPresenter
         name: product.name,
         has_multiple_versions: product_ids_with_multiple_versions.include?(product.id),
         native_type: product.native_type,
+        currency_type: product.price_currency_type,
         **(product.user_id == seller.id ? {} : { affiliate_offer: { seller_name: product.user.display_name, commission_percentage: commission_percentages[product.id] } }),
       }
     end

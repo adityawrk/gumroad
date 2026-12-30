@@ -546,6 +546,24 @@ describe("Checkout upsells page", type: :system, js: true) do
       expect(upsell1.upsell_variants.first.offered_variant).to eq(product1.alive_variants.second)
     end
 
+    it "takes a fixed discount in the offered product's currency" do
+      create(:product, user: seller, price_currency_type: "jpy", price_cents: 1500, name: "Yen product")
+      upsell1.offer_code.update!(currency_type: nil) # as this page saves it
+      visit checkout_upsells_path
+
+      find(:table_row, { "Upsell" => "Upsell 1" }).click
+      click_on "Edit"
+
+      find(:label, "Product to offer").click
+      select_combo_box_option search: "Yen product", from: "Product to offer"
+      fill_in "Fixed amount", with: "500", fill_options: { clear: :backspace }
+      click_on "Save"
+      expect(page).to have_alert(text: "Successfully updated upsell!")
+
+      expect(upsell1.reload.product.name).to eq("Yen product")
+      expect(upsell1.offer_code.amount_cents).to eq(500)
+    end
+
     it "keeps the upsell and its discount unchanged when the update fails validation" do
       visit checkout_upsells_path
 
