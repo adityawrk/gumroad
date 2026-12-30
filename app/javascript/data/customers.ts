@@ -1,3 +1,5 @@
+import { lightFormat } from "date-fns";
+
 import { ProductNativeType } from "$app/parsers/product";
 import { cast } from "$app/utils/cast";
 import { CurrencyCode } from "$app/utils/currency";
@@ -180,8 +182,9 @@ export const getPagedCustomers = ({
       excluded_variants: excludedVariants,
       minimum_amount_cents: minimumAmount,
       maximum_amount_cents: maximumAmount,
-      created_after: createdAfter,
-      created_before: createdBefore,
+      // Days without a time, which the server reads on the seller's clock, not the browser's.
+      created_after: createdAfter && lightFormat(createdAfter, "yyyy-MM-dd"),
+      created_before: createdBefore && lightFormat(createdBefore, "yyyy-MM-dd"),
       country,
       active_customers_only: activeCustomersOnly,
       failure_pending_only: failurePendingOnly,
