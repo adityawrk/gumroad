@@ -142,7 +142,9 @@ export const CtaButton = React.forwardRef<HTMLAnchorElement, Props>(
     const transformations: Record<string, string> = { a: "affiliate_id" };
 
     for (const [key, value] of searchParams.entries()) {
-      if (PARAMETERS_NOT_INHERITED_FROM_URL.has(key)) continue;
+      // The coffee page doesn't look the code up, so checkout does, like for a code in a checkout link.
+      const isCoffeeCode = key === "code" && product.native_type === "coffee";
+      if (PARAMETERS_NOT_INHERITED_FROM_URL.has(key) && !isCoffeeCode) continue;
       url.searchParams.set(transformations[key] ?? key, value);
     }
 

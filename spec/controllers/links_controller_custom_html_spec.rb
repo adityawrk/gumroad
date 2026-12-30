@@ -422,6 +422,12 @@ describe LinksController, :vcr, type: :controller do
       expect(response).to redirect_to(custom_domain_coffee_path(wanted: "true", clear_cart: "true"))
     end
 
+    it "carries a discount code across the /coffee redirect" do
+      get :show, params: { id: coffee.unique_permalink, wanted: "true", code: "SAVE" }
+
+      expect(response).to redirect_to(custom_domain_coffee_path(wanted: "true", code: "SAVE"))
+    end
+
     it "carries ?native=true across the /coffee redirect" do
       get :show, params: { id: coffee.unique_permalink, native: "true" }
 
