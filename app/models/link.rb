@@ -1129,6 +1129,14 @@ class Link < ApplicationRecord
     self.class.where(id: id).pick(:sales_count_for_inventory_cache)
   end
 
+  # The versions a seller can pick to find or email buyers. A physical product used to be sold by SKU
+  # and is now sold by version, so its past sales can hold either.
+  def versions_for_filter_box(versions = alive_variants)
+    return versions unless is_physical?
+
+    skus_enabled? ? skus_alive_not_default : skus_alive_not_default + versions
+  end
+
   def variants_available?(use_loaded_counts: false)
     return true if variant_categories_alive.empty?
 

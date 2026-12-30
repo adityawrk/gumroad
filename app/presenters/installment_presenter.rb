@@ -261,7 +261,7 @@ class InstallmentPresenter
             permalink: product.unique_permalink,
             name: product.name,
             archived: product.archived?,
-            variants: (product.is_physical? ? product.skus_alive_not_default : product.alive_variants).map { { id: _1.external_id, name: _1.name } }
+            variants: product.versions_for_filter_box.map { { id: _1.external_id, name: _1.name } }
           }
         end,
         affiliate_products: user_presenter.affiliate_products_for_filter_box.map do |product|

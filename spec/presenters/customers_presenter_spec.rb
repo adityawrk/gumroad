@@ -21,6 +21,17 @@ describe CustomersPresenter do
   end
 
   describe "#customers_props" do
+    it "lists the versions of a physical product, and any SKUs it was sold by before" do
+      shirt = create(:physical_product, user: seller, name: "Shirt")
+      shirt.update!(skus_enabled: false) # as the product editor does on each save
+      small = create(:variant, variant_category: create(:variant_category, link: shirt, title: "Size"), name: "Small")
+      shown_versions = -> { described_class.new(pundit_user:, customers: [], pagination: nil, count: 0).customers_props[:products].find { _1[:id] == shirt.external_id }[:variants].map(&:values) }
+      expect(shown_versions.call).to eq([[small.external_id, "Small"]])
+
+      sku = create(:sku, link: shirt, name: "Large - Blue")
+      expect(shown_versions.call).to eq([[sku.external_id, "Large - Blue"], [small.external_id, "Small"]])
+    end
+
     it "returns the correct props" do
       expect(presenter.customers_props).to eq(
         {

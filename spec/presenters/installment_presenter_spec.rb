@@ -16,6 +16,17 @@ describe InstallmentPresenter do
       expect(described_class.new(seller:, installment:).props[:display_type]).to eq("draft")
     end
 
+    it "lists the versions of a physical product, and any SKUs it was sold by before" do
+      shirt = create(:physical_product, user: seller, name: "Shirt")
+      shirt.update!(skus_enabled: false) # as the product editor does on each save
+      small = create(:variant, variant_category: create(:variant_category, link: shirt, title: "Size"), name: "Small")
+      shown_versions = -> { described_class.new(seller:).new_page_props[:context][:products].find { _1[:name] == "Shirt" }[:variants].map(&:values) }
+      expect(shown_versions.call).to eq([[small.external_id, "Small"]])
+
+      sku = create(:sku, link: shirt, name: "Large - Blue")
+      expect(shown_versions.call).to eq([[sku.external_id, "Large - Blue"], [small.external_id, "Small"]])
+    end
+
     it "lists only the products that have waitlist signups" do
       unpublished = create(:product, name: "Coming soon", user: seller, purchase_disabled_at: Time.current)
       create(:waitlist_entry, product: unpublished, follower: create(:follower, user: seller))
