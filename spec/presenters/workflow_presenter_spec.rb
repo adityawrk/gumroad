@@ -12,6 +12,17 @@ describe WorkflowPresenter do
       let(:result) { described_class.new(seller:).new_page_react_props }
     end
 
+    it "lists the versions of a physical product, and any SKUs it was sold by before" do
+      shirt = create(:physical_product, user: seller, name: "Shirt")
+      shirt.update!(skus_enabled: false) # as the product editor does on each save
+      small = create(:variant, variant_category: create(:variant_category, link: shirt, title: "Size"), name: "Small")
+      shown_versions = -> { described_class.new(seller:).new_page_react_props[:context][:products_and_variant_options].select { _1[:type] == "variant" }.map { [_1[:id], _1[:label]] } }
+      expect(shown_versions.call).to eq([[small.external_id, "Shirt — Small"]])
+
+      sku = create(:sku, link: shirt, name: "Large - Blue")
+      expect(shown_versions.call).to eq([[sku.external_id, "Shirt — Large - Blue"], [small.external_id, "Shirt — Small"]])
+    end
+
     it "quotes a sender name containing an RFC 5322 special in the email preview" do
       seller.update!(name: "Smith, John")
       props = described_class.new(seller:).new_page_react_props

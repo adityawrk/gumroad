@@ -77,7 +77,7 @@ class WorkflowPresenter
           archived: product.archived?,
           type: "product",
         }].concat(
-          (product.is_physical? ? product.skus_alive_not_default : product.alive_variants).map do
+          product.versions_for_filter_box.map do
             {
               id: _1.external_id,
               label: "#{product.name} — #{_1.name}",
