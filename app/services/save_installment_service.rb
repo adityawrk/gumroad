@@ -199,10 +199,14 @@ class SaveInstallmentService
     def published_installment_params
       allowed_params = [:name, :message, :shown_on_profile, :allow_comments]
       allowed_params << :send_emails unless installment.has_been_blasted?
-      published_at = params[:installment][:published_at]
-      allowed_params << :published_at if published_at.present? && installment.published_at.to_date.to_s != DateTime.parse(published_at).to_date.to_s
 
-      params.require(:installment).permit(allowed_params)
+      attributes = params.require(:installment).permit(allowed_params)
+      if params[:installment][:published_at].present?
+        # The form sends a date without a time, and means that day on the seller's clock.
+        published_at = ActiveSupport::TimeZone[seller.timezone].parse(params[:installment][:published_at])
+        attributes[:published_at] = published_at if published_at.to_date != installment.published_at.in_time_zone(seller.timezone).to_date
+      end
+      attributes
     end
 
     def product_files_params

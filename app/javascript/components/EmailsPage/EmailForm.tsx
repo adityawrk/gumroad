@@ -1,7 +1,8 @@
 import { ChevronDown, Envelope, Eye, FileDetail, X } from "@boxicons/react";
 import { Link, router, useForm, usePage } from "@inertiajs/react";
 import { Editor, JSONContent } from "@tiptap/core";
-import { addHours, format, startOfDay, startOfHour } from "date-fns";
+import { addHours, startOfDay, startOfHour } from "date-fns";
+import { formatInTimeZone } from "date-fns-tz";
 import React from "react";
 
 import { sendSingleCustomerEmail } from "$app/data/customers";
@@ -198,7 +199,8 @@ const getAudienceType = (installmentType: string): AudienceType => {
   return "everyone";
 };
 
-const toISODateString = (date: Date | string | undefined | null) => (date ? format(date, "yyyy-MM-dd") : "");
+const toISODateString = (date: Date | string | undefined | null, timeZone: string) =>
+  date ? formatInTimeZone(date, timeZone, "yyyy-MM-dd") : "";
 
 const DEFAULT_SECONDS_LEFT_TO_PUBLISH = 5;
 
@@ -311,8 +313,13 @@ export const EmailForm = ({ context, installment, singleCustomerRecipient = null
   const [allowComments, setAllowComments] = React.useState(
     installment?.allow_comments ?? context.allow_comments_by_default,
   );
-  const [publishDate, setPublishDate] = React.useState(toISODateString(installment?.published_at));
-  React.useEffect(() => setPublishDate(toISODateString(installment?.published_at)), [installment]);
+  const [publishDate, setPublishDate] = React.useState(
+    toISODateString(installment?.published_at, currentSeller.timeZone.name),
+  );
+  React.useEffect(
+    () => setPublishDate(toISODateString(installment?.published_at, currentSeller.timeZone.name)),
+    [installment],
+  );
 
   const form = useForm({
     installment: {
@@ -751,7 +758,7 @@ export const EmailForm = ({ context, installment, singleCustomerRecipient = null
       link_id: selectedProductId,
       published_at:
         isPublished &&
-        publishDate !== toISODateString(installment.published_at) &&
+        publishDate !== toISODateString(installment.published_at, currentSeller.timeZone.name) &&
         action !== "save_and_schedule" &&
         action !== "save_and_publish"
           ? publishDate
@@ -1590,7 +1597,7 @@ export const EmailForm = ({ context, installment, singleCustomerRecipient = null
                         setPublishDate(event.target.value);
                         markFieldAsValid("publishDate");
                       }}
-                      max={toISODateString(new Date())}
+                      max={toISODateString(new Date(), currentSeller.timeZone.name)}
                     />
                   </Fieldset>
                 ) : null}

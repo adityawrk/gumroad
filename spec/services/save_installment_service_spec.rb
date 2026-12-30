@@ -517,7 +517,7 @@ describe SaveInstallmentService do
         expect do
           service.process
           puts service.error
-        end.to change { installment.reload.published_at }.from(10.days.ago).to(2.days.ago.to_date)
+        end.to change { installment.reload.published_at }.from(10.days.ago).to(2.days.ago.to_date.in_time_zone(seller.timezone))
           .and change { installment.name }.to("Hello")
           .and change { installment.message }.to("<p>Hello, world!</p>")
           .and change { installment.shown_on_profile }.from(false).to(true)
@@ -551,7 +551,7 @@ describe SaveInstallmentService do
     it "updates the installment but do not change the publish date if it is unchanged for a published installment" do
       installment.update!(published_at: 10.days.ago)
 
-      service = described_class.new(seller:, installment:, params: params.deep_merge(installment: { published_at: 10.days.ago.to_date.to_s }), preview_email_recipient:)
+      service = described_class.new(seller:, installment:, params: params.deep_merge(installment: { published_at: 10.days.ago.in_time_zone(seller.timezone).to_date.to_s }), preview_email_recipient:)
       expect do
         service.process
       end.to_not change { installment.reload.published_at }
@@ -559,6 +559,19 @@ describe SaveInstallmentService do
       expect(service.error).to be_nil
       expect(installment.reload.published?).to be(true)
       expect(installment.name).to eq("Hello")
+    end
+
+    it "publishes on the chosen day in the seller's timezone" do
+      seller.update!(timezone: "Pacific Time (US & Canada)")
+      installment.update!(published_at: "2021-07-11 03:00:00 UTC") # 8 PM on July 10 for the seller
+      change_publish_date = ->(date) do
+        described_class.new(seller:, installment:, params: params.deep_merge(installment: { published_at: date }), preview_email_recipient:).process
+        installment.reload.published_at
+      end
+
+      expect(change_publish_date.call("2021-07-10")).to eq(Time.utc(2021, 7, 11, 3))
+      expect(change_publish_date.call("2021-07-11")).to eq(Time.utc(2021, 7, 11, 7))
+      expect(change_publish_date.call("2021-07-04")).to eq(Time.utc(2021, 7, 4, 7))
     end
 
     it "does not allow a future publish date for an already published installment" do
