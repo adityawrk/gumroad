@@ -159,12 +159,13 @@ class LinksController < ApplicationController
     if @product.native_type == Link::NATIVE_TYPE_COFFEE
       # /coffee renders the product's custom landing page when it has one, so carry the two
       # flags that opt out of it: ?wanted=true (the custom page's buy button) and
-      # ?native=true (the standard-page escape). ?clear_cart=true goes along because the coffee
-      # page passes it on to checkout.
+      # ?native=true (the standard-page escape). ?clear_cart=true and the discount code (from
+      # /l/:permalink/:code too) go along because the coffee page passes them on to checkout.
       # _url carrying PROTOCOL for the same reason as AffiliateRequestsController#create: a bare
       # path comes back http:// behind the custom-domain edge, whose http->https 301 drops these
       # flags with the rest of the query string.
       return redirect_to custom_domain_coffee_url(**params.permit(:wanted, :native, :clear_cart).to_h.symbolize_keys,
+                                                 code: (params[:offer_code].presence || params[:code].presence)&.to_s,
                                                  host: request.host_with_port, protocol: PROTOCOL)
     end
     # Force a preload of all association data used in rendering

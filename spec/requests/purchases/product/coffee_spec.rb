@@ -54,6 +54,18 @@ describe "Coffee", type: :system, js: true do
       expect(purchase.variant_attributes).to eq([])
     end
 
+    it "applies the code of a discount link at checkout" do
+      coffee.alive_variants.first.update!(price_difference_cents: 1000)
+      create(:percentage_offer_code, code: "HALF", user: seller, products: [coffee], amount_percentage: 50)
+
+      visit short_link_offer_code_url(coffee.unique_permalink, code: "HALF", host: seller.subdomain_with_protocol)
+      click_on "Donate"
+
+      expect(page).to have_current_path("/checkout")
+      expect(page).to have_text("HALF")
+      expect(page).to have_text("Total US$5", normalize_ws: true)
+    end
+
     it "runs the seller's receipt code once after checkout, and not again after a reload" do
       create(:third_party_analytic, user: seller, link: coffee, location: "receipt")
 
