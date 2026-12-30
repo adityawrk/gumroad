@@ -279,6 +279,24 @@ describe ProductDuplicatorService do
     expect(duplicate_product.variant_categories.alive.first.variants.pluck(:name)).to eq ["Untitled", "Second"]
   end
 
+  it "copies the installment plan" do
+    course = create(:product, user: seller, price_cents: 100_00)
+    installment_plan = create(:product_installment_plan, link: course, number_of_installments: 4)
+
+    duplicate_course = described_class.new(course.id).duplicate
+
+    expect(duplicate_course.installment_plan).to have_attributes(number_of_installments: 4, recurrence: "monthly")
+    expect(duplicate_course.installment_plan).not_to eq(installment_plan)
+    expect(course.reload.installment_plan).to eq(installment_plan)
+  end
+
+  it "does not copy an installment plan the seller has removed" do
+    course = create(:product, user: seller, price_cents: 100_00)
+    create(:product_installment_plan, link: course).mark_deleted!
+
+    expect(described_class.new(course.id).duplicate.installment_plan).to be_nil
+  end
+
   context "duplicating a collab product" do
     before { create(:collaborator, products: [product]) }
 

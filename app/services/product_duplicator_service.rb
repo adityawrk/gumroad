@@ -62,6 +62,7 @@ class ProductDuplicatorService
         duplicate_refund_policy
         duplicate_profile_sections
         duplicate_bundle_products
+        duplicate_installment_plan
       end
 
       # Post process Asset Previews if product was persisted from outside the transaction
@@ -378,6 +379,14 @@ class ProductDuplicatorService
         )
         new_bundle_product.save!(validate: false)
       end
+    end
+
+    def duplicate_installment_plan
+      return if product.installment_plan.blank?
+
+      new_installment_plan = product.installment_plan.dup
+      new_installment_plan.link = duplicated_product
+      new_installment_plan.save!(validate: false) # The seller can fix a plan that today's rules refuse in the copy, like the product's other settings
     end
 
     def duplicate_rich_content(original_entity:, duplicate_entity:)
