@@ -41,7 +41,9 @@ class ContentModeration::ModerateRecordService
 
   # `empty_storefront`: a spam flag blocked a page or post only because the seller has no
   # published product or sale behind it, so the fix is to list something, not to reword.
-  CheckResult = Struct.new(:passed, :reasons, :empty_storefront, keyword_init: true)
+  # `deferred_comments`: populated only under `moderation_preview: true` so a speculative
+  # pre-lock caller (Pages::CustomHtmlWriter) can flush admin notes once the locked state matches.
+  CheckResult = Struct.new(:passed, :reasons, :empty_storefront, :deferred_comments, keyword_init: true)
 
   CATEGORY_LABELS = {
     "harassment" => "harassment",
@@ -157,6 +159,18 @@ class ContentModeration::ModerateRecordService
     new(record, entity_type, skip_images:).check
   end
 
+  def self.flush_deferred_comments(record, entity_type, check_result)
+    return if check_result.nil? || !check_result.respond_to?(:deferred_comments)
+
+    comments = Array(check_result.deferred_comments)
+    return if comments.empty?
+
+    service = new(record, entity_type)
+    comments.each do |entry|
+      service.send(:leave_admin_comment, entry[:reasons], blocked: entry[:blocked])
+    end
+  end
+
   def publish_deliverable_status
     content_owners = record.has_product_level_rich_content? ? [record] : record.alive_variants
     present = product_has_substantive_deliverable?(content_owners:) { return :unchecked }
@@ -172,9 +186,11 @@ class ContentModeration::ModerateRecordService
     @record = record
     @entity_type = entity_type
     @skip_images = skip_images
+    @deferred_comments = []
   end
 
   def check
+    @deferred_comments = []
     return CheckResult.new(passed: true, reasons: []) unless moderation_enabled?
     return CheckResult.new(passed: true, reasons: []) if user&.verified?
     return CheckResult.new(passed: true, reasons: []) if record_moderation_disabled?
@@ -196,7 +212,7 @@ class ContentModeration::ModerateRecordService
         # abuse history, and a seller with a big gallery has not done anything
         # wrong. The seller-facing message says what to change.
         leave_admin_comment(reasons, blocked: false)
-        return CheckResult.new(passed: false, reasons: reasons)
+        return CheckResult.new(passed: false, reasons: reasons, deferred_comments: @deferred_comments)
       end
     end
 
@@ -206,7 +222,7 @@ class ContentModeration::ModerateRecordService
 
     if blocklist_result.status == "flagged"
       leave_admin_comment(blocklist_result.reasoning)
-      return CheckResult.new(passed: false, reasons: blocklist_result.reasoning)
+      return CheckResult.new(passed: false, reasons: blocklist_result.reasoning, deferred_comments: @deferred_comments)
     end
 
     ai_results = run_ai_strategies(content)
@@ -235,9 +251,9 @@ class ContentModeration::ModerateRecordService
       # A page/post spam flag still standing here survived `spam_flag_should_not_block?`,
       # which for those types means the seller has no storefront.
       empty_storefront = entity_type.in?(%i[page post]) && reasons.any? { |r| spam_reason?(r) }
-      CheckResult.new(passed: false, reasons: reasons, empty_storefront: empty_storefront)
+      CheckResult.new(passed: false, reasons: reasons, empty_storefront: empty_storefront, deferred_comments: @deferred_comments)
     else
-      CheckResult.new(passed: true, reasons: [])
+      CheckResult.new(passed: true, reasons: [], deferred_comments: @deferred_comments)
     end
   end
 
@@ -519,7 +535,10 @@ class ContentModeration::ModerateRecordService
       # response already carries the reason back to the caller. Keyed on the
       # explicit flag rather than `new_record?`, which is also true for a real
       # create.
-      return if record.try(:moderation_preview)
+      if record.try(:moderation_preview)
+        @deferred_comments << { reasons:, blocked: }
+        return
+      end
 
       record_label = case entity_type
                      when :product then "Product ##{record.id} (#{record.name})"

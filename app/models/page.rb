@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest"
+
 # A custom page on a seller's storefront (or, for products, the product page
 # takeover — the original use of this table).
 #
@@ -18,6 +20,11 @@ class Page < ApplicationRecord
   # so moderation reports the verdict to the caller without recording an admin
   # note about a page that was never published.
   attr_accessor :moderation_preview
+
+  # Transient SHA-256 digest set by Pages::CustomHtmlWriter after moderating
+  # `custom_html` outside `with_lock` so `content_moderation_check` can skip a
+  # duplicate round-trip under the DB row lock when the exact HTML matches.
+  attr_accessor :pre_moderated_html_digest
 
   MAX_CUSTOM_HTML_LENGTH = 500_000
   MAX_CUSTOM_HTML_FIELDS = 5_000
@@ -335,6 +342,9 @@ class Page < ApplicationRecord
     # already-sanitized HTML, so there moderation and the previews agree.
     def content_moderation_check
       return if seller&.vip_creator?
+      # Over-length HTML fails the length validator; skip AI moderation so it
+      # never holds a row lock for an already-invalid document.
+      return if custom_html.to_s.length > MAX_CUSTOM_HTML_LENGTH
       # Taking a page DOWN is never a publish, so it must not depend on the
       # moderation service being reachable — otherwise an OpenAI outage stops a
       # seller removing the very copy that got them flagged. The extractor's
@@ -343,6 +353,17 @@ class Page < ApplicationRecord
       # title is still published (the title renders in the page list), so it is
       # still moderated.
       return if custom_html.blank? && content.blank? && title.blank?
+
+      # Consume one-shot digest from Pages::CustomHtmlWriter's pre-lock check;
+      # skip only if exact custom_html matches and no other moderated field changed.
+      if @pre_moderated_html_digest.present?
+        expected_digest = @pre_moderated_html_digest
+        @pre_moderated_html_digest = nil
+        if !content_changed? && !title_changed? && !seo_title_changed? && !seo_description_changed? &&
+           custom_html.present? && Digest::SHA256.hexdigest(custom_html.to_s) == expected_digest
+          return
+        end
+      end
 
       # A title-only save cannot introduce or remove an image, so it moderates the
       # text and leaves the images alone. Without this a rename re-runs the whole
