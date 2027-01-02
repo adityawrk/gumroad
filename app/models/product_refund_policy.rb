@@ -25,7 +25,19 @@ class ProductRefundPolicy < RefundPolicy
   end
 
   def no_refunds?
-    return true if title.match?(/no refunds|final|no returns/i)
+    return true if title.to_s.match?(/no refunds|final|no returns/i)
+
+    if use_decision_model_refund_policy?
+      return false if fine_print.blank?
+
+      result = classify_fine_print_with_decision_model(audit: false, operation: "no_refunds")
+      # Unlike save validation (which fails closed on unreadable answers), read-time
+      # no_refunds? returns false on classifier errors so a guaranteed policy is not
+      # misclassified as no-refunds.
+      value = result.fallback? ? false : result.claims_no_refunds?
+      Rails.logger.debug("Decision model determined refund policy #{id} is no-refunds: #{value}")
+      return value
+    end
 
     response = ask_ai(no_refunds_prompt)
     value = JSON.parse(response.dig("choices", 0, "message", "content"))["no_refunds"]
@@ -37,9 +49,23 @@ class ProductRefundPolicy < RefundPolicy
   end
 
   def determine_max_refund_period_in_days
-    return 0 if title.match?(/no refunds|final|no returns/i)
+    return 0 if title.to_s.match?(/no refunds|final|no returns/i)
 
     begin
+      if use_decision_model_refund_policy?
+        days = decision_classifier.classify_max_refund_period(
+          title:,
+          fine_print:,
+          product_name: product&.name,
+          product_native_type: product&.native_type,
+          policy_id: id,
+        )
+        return days if RefundPolicy::ALLOWED_REFUND_PERIODS_IN_DAYS.key?(days)
+
+        Rails.logger.debug("Unknown or uncertain refund period for policy #{id}: #{days.inspect}")
+        return RefundPolicy::DEFAULT_REFUND_PERIOD_IN_DAYS
+      end
+
       response = ask_ai(max_refund_period_in_days_prompt)
       days = Integer(response.dig("choices", 0, "message", "content")) rescue response.dig("choices", 0, "message", "content")
 

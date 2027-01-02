@@ -37,12 +37,26 @@ class PurchaseRefundPolicy < ApplicationRecord
     previous_value = determine_max_refund_period_in_days_from_previous_policy
     return previous_value if previous_value.present?
 
-    return 0 if title.match?(/no refunds|final|no returns/i)
+    return 0 if title.to_s.match?(/no refunds|final|no returns/i)
 
     exact_match = find_exact_match_by_title
     return exact_match if exact_match
 
     begin
+      if use_decision_model_refund_policy?
+        days = decision_classifier.classify_max_refund_period(
+          title:,
+          fine_print:,
+          product_name: purchase&.link&.name,
+          product_native_type: purchase&.link&.native_type,
+          policy_id: id,
+        )
+        return days if RefundPolicy::ALLOWED_REFUND_PERIODS_IN_DAYS.key?(days)
+
+        Rails.logger.debug("Unknown or uncertain refund period for policy #{id}: #{days.inspect}")
+        return nil
+      end
+
       response = ask_ai(max_refund_period_in_days_prompt)
       days = Integer(response.dig("choices", 0, "message", "content")) rescue response.dig("choices", 0, "message", "content")
 
@@ -94,6 +108,7 @@ class PurchaseRefundPolicy < ApplicationRecord
 
   # Avoid calling AI if possible by checking the product refund policy, and previous purchase refund policies
   def determine_max_refund_period_in_days_from_previous_policy
+    return nil if purchase.blank?
     return product_refund_policy.max_refund_period_in_days if product_refund_policy&.title == title
 
     other_purchase_refund_policy = PurchaseRefundPolicy.joins(:purchase).where(purchases: { link_id: purchase.link_id }).where.not(id: id).where(title:).first
@@ -103,6 +118,14 @@ class PurchaseRefundPolicy < ApplicationRecord
   end
 
   private
+    def use_decision_model_refund_policy?
+      Feature.active?(RefundPolicy::DECISION_MODEL_FEATURE, purchase&.seller)
+    end
+
+    def decision_classifier
+      RefundPolicies::DecisionClassifier.new(attempts: RefundPolicy::FINE_PRINT_CLASSIFICATION_ATTEMPTS)
+    end
+
     def ask_ai(prompt)
       OpenAI::Client.new(
         access_token: GlobalConfig.get("OPENROUTER_API_KEY"),
@@ -119,6 +142,8 @@ class PurchaseRefundPolicy < ApplicationRecord
 
   private
     def find_exact_match_by_title
+      return nil if title.blank?
+
       RefundPolicy::ALLOWED_REFUND_PERIODS_IN_DAYS.each do |days, policy_title|
         return days if title.downcase.strip == policy_title.downcase.strip
       end

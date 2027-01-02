@@ -206,5 +206,98 @@ describe PurchaseRefundPolicy do
 
       expect(refund_policy.determine_max_refund_period_in_days).to eq(14)
     end
+
+    context "when decision_model_refund_policy feature flag is enabled" do
+      let(:decision_client) { instance_double(DecisionModels::Client) }
+
+      before do
+        Feature.activate(RefundPolicy::DECISION_MODEL_FEATURE)
+        allow(DecisionModels::Client).to receive(:new).with(timeout: 3, open_timeout: 2).and_return(decision_client)
+      end
+
+      def decision_period_response(selection:, confidence:)
+        DecisionModels::Response.new(
+          raw: {
+            "id" => "dec_pur_1",
+            "model" => "typesafe/jev-1.16",
+            "answers" => {
+              "implied_max_refund_period_days" => {
+                "type" => "choice",
+                "choice" => selection,
+                "probabilities" => { selection => confidence },
+                "confidence" => confidence,
+              },
+            },
+          },
+          latency_ms: 40.0,
+        )
+      end
+
+      it "routes fallback classification through DecisionClassifier and returns integer periods including 0" do
+        refund_policy = build(:purchase_refund_policy, title: "Refunds within fourteen days", max_refund_period_in_days: nil)
+        expect(OpenAI::Client).not_to receive(:new)
+        expect(decision_client).to receive(:decide).once.and_return(decision_period_response(selection: "14", confidence: 0.94))
+
+        expect(refund_policy.determine_max_refund_period_in_days).to eq(14)
+
+        no_refunds_policy = build(:purchase_refund_policy, title: "Custom digital policy", fine_print: "All sales are final.", max_refund_period_in_days: nil)
+        expect(decision_client).to receive(:decide).once.and_return(decision_period_response(selection: "0", confidence: 0.96))
+
+        expect(no_refunds_policy.determine_max_refund_period_in_days).to eq(0)
+      end
+
+      it "returns nil when DecisionClassifier returns uncertain or low confidence" do
+        refund_policy = build(:purchase_refund_policy, title: "Custom flexible returns", max_refund_period_in_days: nil)
+        allow(decision_client).to receive(:decide).and_return(decision_period_response(selection: "30", confidence: 0.60))
+
+        expect(refund_policy.determine_max_refund_period_in_days).to be_nil
+      end
+
+      it "short-circuits via previous policy, title regex, and exact title match without calling DecisionClassifier" do
+        expect(decision_client).not_to receive(:decide)
+
+        product = create(:product)
+        create(:product_refund_policy, product:, max_refund_period_in_days: 7)
+        purchase = create(:purchase, link: product)
+        from_product = build(:purchase_refund_policy, purchase:, title: "7-day money back guarantee", max_refund_period_in_days: nil)
+        expect(from_product.determine_max_refund_period_in_days).to eq(7)
+
+        regex_policy = build(:purchase_refund_policy, title: "No refunds on this item", max_refund_period_in_days: nil)
+        expect(regex_policy.determine_max_refund_period_in_days).to eq(0)
+
+        exact_policy = build(:purchase_refund_policy, title: "30-day money back guarantee", max_refund_period_in_days: nil)
+        expect(exact_policy.determine_max_refund_period_in_days).to eq(30)
+      end
+
+      it "handles nil title and rescues unexpected Flipper or runtime errors safely to nil" do
+        nil_title_policy = build(:purchase_refund_policy, title: nil, fine_print: "Two weeks money back", max_refund_period_in_days: nil)
+        allow(decision_client).to receive(:decide).and_return(decision_period_response(selection: "14", confidence: 0.92))
+        expect(nil_title_policy.determine_max_refund_period_in_days).to eq(14)
+
+        failing_policy = build(:purchase_refund_policy, title: "Custom flexible policy", max_refund_period_in_days: nil)
+        allow(Feature).to receive(:active?).with(RefundPolicy::DECISION_MODEL_FEATURE, failing_policy.purchase.seller).and_raise(RuntimeError, "redis timeout")
+        expect(failing_policy.determine_max_refund_period_in_days).to be_nil
+      end
+
+      it "supports per-seller Flipper actor rollout and handles purchase: nil cleanly" do
+        Feature.deactivate(RefundPolicy::DECISION_MODEL_FEATURE)
+        enabled_policy = build(:purchase_refund_policy, title: "Refunds within fourteen days", max_refund_period_in_days: nil)
+        other_policy = build(:purchase_refund_policy, title: "Refunds within fourteen days", max_refund_period_in_days: nil)
+        Feature.activate_user(RefundPolicy::DECISION_MODEL_FEATURE, enabled_policy.purchase.seller)
+
+        expect(decision_client).to receive(:decide).once.and_return(decision_period_response(selection: "14", confidence: 0.95))
+        expect(enabled_policy.determine_max_refund_period_in_days).to eq(14)
+
+        legacy_client = instance_double(OpenAI::Client)
+        expect(OpenAI::Client).to receive(:new).once.and_return(legacy_client)
+        expect(legacy_client).to receive(:chat).once.and_return({ "choices" => [{ "message" => { "content" => "7" } }] })
+        expect(other_policy.determine_max_refund_period_in_days).to eq(7)
+
+        Feature.activate(RefundPolicy::DECISION_MODEL_FEATURE)
+        orphan_policy = PurchaseRefundPolicy.new(purchase: nil, title: "Refunds within seven days", max_refund_period_in_days: nil)
+        expect(decision_client).to receive(:decide).once.and_return(decision_period_response(selection: "7", confidence: 0.91))
+        expect(orphan_policy.determine_max_refund_period_in_days).to eq(7)
+      end
+    end
   end
 end
