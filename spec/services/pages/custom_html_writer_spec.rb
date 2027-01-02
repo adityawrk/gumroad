@@ -189,4 +189,125 @@ describe Pages::CustomHtmlWriter do
       expect(page.scan("<!-- gumroad:sections -->").size).to eq(1)
     end
   end
+
+  describe "pre-moderation outside with_lock" do
+    let(:user) { create(:user) }
+
+    before do
+      Feature.activate_user(:custom_html_pages, user)
+      Feature.activate(:content_moderation)
+    end
+
+    it "runs speculative moderation with moderation_preview: true before with_lock and skips duplicate moderation on save" do
+      events = []
+      preview_flags = []
+      allow(ContentModeration::ModerateRecordService).to receive(:check) do |record, _entity_type, **_opts|
+        events << :moderate
+        preview_flags << record.moderation_preview
+        ContentModeration::ModerateRecordService::CheckResult.new(passed: true, reasons: [])
+      end
+      allow(user).to receive(:with_lock).and_wrap_original do |original, *args, **kwargs, &block|
+        events << :lock_enter
+        original.call(*args, **kwargs, &block)
+      ensure
+        events << :lock_exit
+      end
+
+      result = described_class.replace!(user, "<section><p>Clean storefront</p></section>")
+
+      expect(result.success?).to be(true)
+      expect(events).to eq([:moderate, :lock_enter, :lock_exit])
+      expect(preview_flags).to eq([true])
+      expect(user.reload.page.pre_moderated_html_digest).to be_nil
+    end
+
+    it "confirms locked state before recording blocked admin notes and skips AI calls inside with_lock" do
+      events = []
+      allow(ContentModeration::ModerateRecordService).to receive(:check) do |record, _entity_type, **_opts|
+        events << :moderate
+        expect(record.moderation_preview).to eq(true)
+        ContentModeration::ModerateRecordService::CheckResult.new(
+          passed: false,
+          reasons: ["adult_content: decision p=0.95"],
+          deferred_comments: [{ reasons: ["adult_content: decision p=0.95"], blocked: true, rationale_context: nil }],
+        )
+      end
+      allow(user).to receive(:with_lock).and_wrap_original do |original, *args, **kwargs, &block|
+        events << :lock_enter
+        original.call(*args, **kwargs, &block)
+      ensure
+        events << :lock_exit
+      end
+      expect(ContentModerationAdminCommentJob).to receive(:perform_async).once
+
+      expect do
+        described_class.replace!(user, "<section><p>Blocked content</p></section>")
+      end.to raise_error(ActiveRecord::RecordInvalid, /adult content/i)
+
+      expect(events).to eq([:moderate, :lock_enter, :lock_exit])
+    end
+
+    it "returns PAGE_CHANGED_ERROR without writing false admin notes when a guarded undo races a concurrent write" do
+      allow(ContentModeration::ModerateRecordService).to receive(:check).and_return(
+        ContentModeration::ModerateRecordService::CheckResult.new(passed: true, reasons: [])
+      )
+      user.update!(custom_html: "<section><p>Old</p><footer>v1</footer></section>")
+      v1 = user.reload.custom_html
+      expected_digest = Digest::SHA256.hexdigest(v1)
+      result_digest = Digest::SHA256.hexdigest(Ai::PageSanitizer.sanitize_with_report(v1.sub("<p>Old</p>", "<p>New</p>")).html.to_s)
+
+      allow(ContentModeration::ModerateRecordService).to receive(:check) do
+        # Simulate another writer committing while speculative moderation runs outside the lock
+        User.find(user.id).page.update_column(:custom_html, "<section><p>Old</p><footer>v2</footer></section>")
+        ContentModeration::ModerateRecordService::CheckResult.new(
+          passed: false,
+          reasons: ["adult_content: decision p=0.95"],
+          deferred_comments: [{ reasons: ["adult_content: decision p=0.95"], blocked: true, rationale_context: nil }],
+        )
+      end
+      expect(ContentModerationAdminCommentJob).not_to receive(:perform_async)
+
+      result = described_class.edit!(
+        user,
+        find: "<p>Old</p>",
+        replace: "<p>New</p>",
+        expected_custom_html_sha256: expected_digest,
+        result_custom_html_sha256: result_digest,
+      )
+
+      expect(result.error).to eq(described_class::PAGE_CHANGED_ERROR)
+    end
+
+    it "re-moderates inside with_lock if a concurrent writer changed the page during pre-lock moderation" do
+      allow(ContentModeration::ModerateRecordService).to receive(:check).and_return(
+        ContentModeration::ModerateRecordService::CheckResult.new(passed: true, reasons: [])
+      )
+      user.update!(custom_html: "<section><p>Old</p><footer>v1</footer></section>")
+
+      moderated_htmls = []
+      allow(ContentModeration::ModerateRecordService).to receive(:check) do |record, _entity_type, **_opts|
+        moderated_htmls << record.custom_html
+        if moderated_htmls.size == 1
+          User.find(user.id).page.update_column(:custom_html, "<section><p>Old</p><footer>v2</footer></section>")
+        end
+        ContentModeration::ModerateRecordService::CheckResult.new(passed: true, reasons: [])
+      end
+
+      result = described_class.edit!(user, find: "<p>Old</p>", replace: "<p>New</p>")
+
+      expect(result.success?).to be(true)
+      expect(moderated_htmls.size).to eq(2)
+      expect(moderated_htmls.first).to include("v1")
+      expect(moderated_htmls.second).to include("v2")
+    end
+
+    it "skips AI moderation completely for over-length HTML (> MAX_CUSTOM_HTML_LENGTH)" do
+      oversized = "<p>#{"a" * Page::MAX_CUSTOM_HTML_LENGTH}</p>"
+      expect(ContentModeration::ModerateRecordService).not_to receive(:check)
+
+      expect do
+        described_class.replace!(user, oversized)
+      end.to raise_error(ActiveRecord::RecordInvalid)
+    end
+  end
 end
