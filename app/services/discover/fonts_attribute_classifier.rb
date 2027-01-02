@@ -7,6 +7,8 @@
 # for a seller to answer (gumroad-private#1788 scope: "leave the value unset rather than guess").
 module Discover
   class FontsAttributeClassifier
+    DETERMINISTIC_ATTRIBUTES = %w[format variable_font].freeze
+
     FORMAT_BY_EXTENSION = {
       "otf" => "OTF",
       "ttf" => "TTF",
@@ -37,6 +39,12 @@ module Discover
       values["format"] = FORMAT_BY_EXTENSION[extensions.first] if extensions.one? && FORMAT_BY_EXTENSION.key?(extensions.first)
       values["variable_font"] = true if @link.product_files.alive.any? { |file| VARIABLE_FONT_MARKERS.match?(file.name_displayable.to_s) }
       values
+    end
+
+    # True when a product bundles more than one distinct font format extension (e.g. OTF + TTF),
+    # meaning `format` must stay unset rather than guessed by downstream classifiers.
+    def ambiguous_format?
+      font_file_extensions.size > 1
     end
 
     private
