@@ -79,7 +79,7 @@ module Product::Validations
 
     def content_has_no_adult_keywords
       [description, name].each do |content|
-        if AdultKeywordDetector.adult?(content)
+        if AdultKeywordDetector.adult_for_submission?(content, context: { surface: "product_listing" })
           errors.add(:base, "Adult keywords are not allowed")
           break
         end

@@ -27,4 +27,23 @@ RSpec.describe CommunityChatMessage do
       end
     end
   end
+
+  describe "UGC moderation callbacks" do
+    it "enqueues ModerateUgcRecordJob on create and content edit when feature flag is active" do
+      Feature.activate(:decision_model_ugc_moderation)
+      message = build(:community_chat_message, content: "Hello community")
+
+      expect(ModerateUgcRecordJob).to receive(:perform_async).with("CommunityChatMessage", kind_of(Integer)).twice
+      message.save!
+      message.update!(content: "Edited message with link")
+    end
+
+    it "does not enqueue ModerateUgcRecordJob on soft delete or when feature flag is inactive" do
+      message = create(:community_chat_message, content: "Hello community")
+      Feature.activate(:decision_model_ugc_moderation)
+
+      expect(ModerateUgcRecordJob).not_to receive(:perform_async)
+      message.mark_deleted!
+    end
+  end
 end

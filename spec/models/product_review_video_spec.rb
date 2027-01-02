@@ -26,4 +26,15 @@ RSpec.describe ProductReviewVideo, type: :model do
         .from(false).to(true)
     end
   end
+
+  describe "UGC moderation callbacks" do
+    let(:product_review) { create(:product_review) }
+
+    it "enqueues ModerateUgcRecordJob on create when feature flag is active" do
+      Feature.activate(:decision_model_ugc_moderation)
+
+      expect(ModerateUgcRecordJob).to receive(:perform_async).with("ProductReviewVideo", kind_of(Integer)).once
+      create(:product_review_video, product_review:)
+    end
+  end
 end
