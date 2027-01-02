@@ -13,6 +13,7 @@ class RefundPolicy < ApplicationRecord
     183 => "6-month money back guarantee",
   }.freeze
   DEFAULT_REFUND_PERIOD_IN_DAYS = 30
+  MAX_FINE_PRINT_LENGTH = 3_000
 
   attribute :max_refund_period_in_days, :integer, default: RefundPolicy::DEFAULT_REFUND_PERIOD_IN_DAYS
 
@@ -21,7 +22,7 @@ class RefundPolicy < ApplicationRecord
   stripped_fields :title, :fine_print, transform: -> { TextScrubber.plain_text(_1) }
 
   validates_presence_of :seller
-  validates :fine_print, length: { maximum: 3_000 }
+  validates :fine_print, length: { maximum: MAX_FINE_PRINT_LENGTH }
 
   validates :max_refund_period_in_days, inclusion: { in: ALLOWED_REFUND_PERIODS_IN_DAYS.keys }
 
@@ -46,13 +47,14 @@ class RefundPolicy < ApplicationRecord
   # pass and the ~18-token JSON answer.
   FINE_PRINT_CLASSIFICATION_MAX_TOKENS = 2_000
   FINE_PRINT_CLASSIFICATION_ATTEMPTS = 2
+  DECISION_MODEL_FEATURE = :decision_model_refund_policy
 
   # Skip when the selected window is already "No refunds allowed" — the title
   # matches. A positive window plus "all sales are final" is the contradiction.
   # Re-run when the period changes too: a 0-day policy can legally say "no
   # refunds", and flipping it to 7/14/30/183 without touching the text would
   # otherwise keep that claim next to a guaranteed window.
-  validate :fine_print_cannot_claim_no_refunds, if: -> { fine_print.present? && (fine_print_changed? || max_refund_period_in_days_changed?) && refunds_guaranteed? }
+  validate :fine_print_cannot_claim_no_refunds, if: -> { fine_print.present? && fine_print.length <= MAX_FINE_PRINT_LENGTH && (fine_print_changed? || max_refund_period_in_days_changed?) && refunds_guaranteed? }
 
   def title
     ALLOWED_REFUND_PERIODS_IN_DAYS[max_refund_period_in_days]
@@ -71,6 +73,8 @@ class RefundPolicy < ApplicationRecord
   # retried once, then failed closed; an answer that does not parse is a denial.
   # Never widen to StandardError: a nil body raises on #dig.
   def fine_print_claims_no_refunds?
+    return classify_fine_print_with_decision_model.claims_no_refunds? if use_decision_model_refund_policy?
+
     failed_requests = 0
 
     FINE_PRINT_CLASSIFICATION_ATTEMPTS.times do
@@ -104,6 +108,28 @@ class RefundPolicy < ApplicationRecord
   end
 
   private
+    def use_decision_model_refund_policy?
+      Feature.active?(DECISION_MODEL_FEATURE, seller)
+    end
+
+    def decision_classifier
+      RefundPolicies::DecisionClassifier.new(attempts: FINE_PRINT_CLASSIFICATION_ATTEMPTS)
+    end
+
+    def classify_fine_print_with_decision_model(audit: true, operation: "classify_fine_print")
+      product_record = respond_to?(:product) ? product : nil
+      decision_classifier.classify_fine_print(
+        title:,
+        max_refund_period_in_days:,
+        fine_print:,
+        product_name: product_record&.name,
+        product_native_type: product_record&.native_type,
+        policy_id: id,
+        audit:,
+        operation:,
+      )
+    end
+
     def refunds_guaranteed?
       max_refund_period_in_days.to_i.positive?
     end

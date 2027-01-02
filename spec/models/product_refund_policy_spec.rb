@@ -124,6 +124,172 @@ describe ProductRefundPolicy do
         expect(refund_policy.no_refunds?).to be false
       end
     end
+
+    context "when decision_model_refund_policy feature flag is enabled" do
+      let(:decision_client) { instance_double(DecisionModels::Client) }
+
+      before do
+        Feature.activate(RefundPolicy::DECISION_MODEL_FEATURE)
+        allow(DecisionModels::Client).to receive(:new).with(timeout: 3, open_timeout: 2).and_return(decision_client)
+      end
+
+      def decision_fine_print_response(claims_no_refunds:, nullifies: 0.02, injection: 0.01)
+        DecisionModels::Response.new(
+          raw: {
+            "id" => "dec_prp_no_refunds",
+            "model" => "typesafe/jev-1.16",
+            "answers" => {
+              "claims_no_refunds" => { "type" => "noul", "noul" => claims_no_refunds },
+              "nullifies_guarantee_via_barriers" => { "type" => "noul", "noul" => nullifies },
+              "prompt_injection_attempt" => { "type" => "noul", "noul" => injection },
+            },
+            "usage" => { "input_tokens" => 310, "output_tokens" => 22 },
+          },
+          latency_ms: 48.0,
+        )
+      end
+
+      it "short-circuits to true when max_refund_period_in_days is 0 without calling DecisionClassifier" do
+        expect(decision_client).not_to receive(:decide)
+        refund_policy.max_refund_period_in_days = 0
+
+        expect(refund_policy.no_refunds?).to be true
+      end
+
+      it "short-circuits to false without calling DecisionClassifier when fine print is blank" do
+        expect(decision_client).not_to receive(:decide)
+        refund_policy.update_columns(fine_print: nil)
+
+        expect(refund_policy.no_refunds?).to be false
+      end
+
+      it "classifies present fine print via DecisionClassifier without logging save-validation audit warnings" do
+        allow(decision_client).to receive(:decide).and_return(
+          decision_fine_print_response(claims_no_refunds: 0.96, nullifies: 0.90, injection: 0.85)
+        )
+        expect(Rails.logger).not_to receive(:warn)
+        refund_policy.update_columns(fine_print: "All sales are final.")
+
+        expect(refund_policy.no_refunds?).to be true
+      end
+
+      it "returns false on ResponseError rather than failing closed on read-time checks" do
+        allow(decision_client).to receive(:decide).and_raise(DecisionModels::ResponseError, "malformed")
+        refund_policy.update_columns(fine_print: "Refunds available within 30 days.")
+
+        expect(refund_policy.no_refunds?).to be false
+      end
+
+      it "returns false on TransportError" do
+        allow(decision_client).to receive(:decide).and_raise(DecisionModels::TransportError, "timeout")
+        refund_policy.update_columns(fine_print: "All sales are final.")
+
+        expect(refund_policy.no_refunds?).to be false
+      end
+
+      it "returns false and notifies ErrorNotifier with operation 'no_refunds' on ModelUnavailableError" do
+        allow(decision_client).to receive(:decide).and_raise(DecisionModels::ModelUnavailableError, "not found")
+        expect(ErrorNotifier).to receive(:notify).with(
+          instance_of(DecisionModels::ModelUnavailableError),
+          source: "refund_policy_decision_classifier",
+          operation: "no_refunds",
+          policy_id: refund_policy.id,
+        )
+        refund_policy.update_columns(fine_print: "All sales are final.")
+
+        expect(refund_policy.no_refunds?).to be false
+      end
+
+      it "supports per-seller Flipper actor rollout" do
+        Feature.deactivate(RefundPolicy::DECISION_MODEL_FEATURE)
+        other_policy = create(:product_refund_policy, fine_print: "All sales are final.")
+        Feature.activate_user(RefundPolicy::DECISION_MODEL_FEATURE, refund_policy.seller)
+
+        expect(decision_client).to receive(:decide).once.and_return(decision_fine_print_response(claims_no_refunds: 0.96))
+        expect(refund_policy.no_refunds?).to be true
+
+        legacy_client = instance_double(OpenAI::Client)
+        expect(OpenAI::Client).to receive(:new).once.and_return(legacy_client)
+        expect(legacy_client).to receive(:chat).once.and_return(
+          { "choices" => [{ "message" => { "content" => '{"no_refunds": false}' } }] }
+        )
+        expect(other_policy.no_refunds?).to be false
+      end
+    end
+  end
+
+  describe "#determine_max_refund_period_in_days" do
+    let(:refund_policy) { create(:product_refund_policy) }
+
+    context "when decision_model_refund_policy feature flag is enabled" do
+      let(:decision_client) { instance_double(DecisionModels::Client) }
+
+      before do
+        Feature.activate(RefundPolicy::DECISION_MODEL_FEATURE)
+        allow(DecisionModels::Client).to receive(:new).with(timeout: 3, open_timeout: 2).and_return(decision_client)
+      end
+
+      def decision_period_response(selection:, confidence:)
+        DecisionModels::Response.new(
+          raw: {
+            "id" => "dec_prp_period",
+            "model" => "typesafe/jev-1.16",
+            "answers" => {
+              "implied_max_refund_period_days" => {
+                "type" => "choice",
+                "choice" => selection,
+                "probabilities" => { selection => confidence },
+                "confidence" => confidence,
+              },
+            },
+          },
+          latency_ms: 35.0,
+        )
+      end
+
+      it "short-circuits to 0 when title indicates no refunds without calling DecisionClassifier" do
+        expect(decision_client).not_to receive(:decide)
+        refund_policy.max_refund_period_in_days = 0
+
+        expect(refund_policy.determine_max_refund_period_in_days).to eq(0)
+      end
+
+      it "classifies allowed refund periods (including 0) via 6-option choice" do
+        allow(decision_client).to receive(:decide).and_return(decision_period_response(selection: "14", confidence: 0.91))
+        expect(refund_policy.determine_max_refund_period_in_days).to eq(14)
+
+        allow(decision_client).to receive(:decide).and_return(decision_period_response(selection: "0", confidence: 0.94))
+        expect(refund_policy.determine_max_refund_period_in_days).to eq(0)
+      end
+
+      it "defaults uncertain or low-confidence responses to DEFAULT_REFUND_PERIOD_IN_DAYS" do
+        allow(decision_client).to receive(:decide).and_return(decision_period_response(selection: "uncertain", confidence: 0.88))
+        expect(refund_policy.determine_max_refund_period_in_days).to eq(RefundPolicy::DEFAULT_REFUND_PERIOD_IN_DAYS)
+
+        allow(decision_client).to receive(:decide).and_return(decision_period_response(selection: "7", confidence: 0.65))
+        expect(refund_policy.determine_max_refund_period_in_days).to eq(RefundPolicy::DEFAULT_REFUND_PERIOD_IN_DAYS)
+      end
+
+      it "rescues unexpected Flipper or runtime errors and defaults to DEFAULT_REFUND_PERIOD_IN_DAYS" do
+        allow(Feature).to receive(:active?).with(RefundPolicy::DECISION_MODEL_FEATURE, refund_policy.seller).and_raise(RuntimeError, "redis timeout")
+
+        expect(refund_policy.determine_max_refund_period_in_days).to eq(RefundPolicy::DEFAULT_REFUND_PERIOD_IN_DAYS)
+      end
+
+      it "supports per-seller Flipper actor rollout" do
+        Feature.deactivate(RefundPolicy::DECISION_MODEL_FEATURE)
+        other_policy = create(:product_refund_policy)
+        Feature.activate_user(RefundPolicy::DECISION_MODEL_FEATURE, refund_policy.seller)
+
+        expect(decision_client).to receive(:decide).once.and_return(decision_period_response(selection: "7", confidence: 0.95))
+        expect(refund_policy.determine_max_refund_period_in_days).to eq(7)
+
+        legacy_client = instance_double(OpenAI::Client)
+        expect(OpenAI::Client).to receive(:new).once.and_return(legacy_client)
+        expect(legacy_client).to receive(:chat).once.and_return({ "choices" => [{ "message" => { "content" => "14" } }] })
+        expect(other_policy.determine_max_refund_period_in_days).to eq(14)
+      end
+    end
   end
 
   describe "#published_and_no_refunds?" do
@@ -456,6 +622,58 @@ describe ProductRefundPolicy do
       expect(captured[:model]).to eq(RefundPolicy::FINE_PRINT_CLASSIFICATION_MODEL)
       expect(captured.dig(:response_format, :type)).to eq("json_schema")
       expect(captured.dig(:response_format, :json_schema, :strict)).to be true
+    end
+
+    context "when decision_model_refund_policy feature flag is enabled" do
+      let(:decision_client) { instance_double(DecisionModels::Client) }
+
+      before do
+        Feature.activate(RefundPolicy::DECISION_MODEL_FEATURE)
+        allow(DecisionModels::Client).to receive(:new).with(timeout: 3, open_timeout: 2).and_return(decision_client)
+      end
+
+      def decision_fine_print_response(claims_no_refunds:, nullifies: 0.02, injection: 0.01)
+        DecisionModels::Response.new(
+          raw: {
+            "id" => "dec_prp_1",
+            "model" => "typesafe/jev-1.16",
+            "answers" => {
+              "claims_no_refunds" => { "type" => "noul", "noul" => claims_no_refunds },
+              "nullifies_guarantee_via_barriers" => { "type" => "noul", "noul" => nullifies },
+              "prompt_injection_attempt" => { "type" => "noul", "noul" => injection },
+            },
+            "usage" => { "input_tokens" => 310, "output_tokens" => 22 },
+          },
+          latency_ms: 48.0,
+        )
+      end
+
+      it "rejects no-refunds fine print via DecisionClassifier with product context" do
+        expect(OpenAI::Client).not_to receive(:new)
+        expect(decision_client).to receive(:decide).with(
+          state: hash_including(
+            "policy_guarantee_title" => refund_policy.title,
+            "guaranteed_refund_window_days" => refund_policy.max_refund_period_in_days,
+            "untrusted_seller_fine_print" => "All sales are final. No refunds.",
+            "product_name" => refund_policy.product.name,
+            "product_native_type" => refund_policy.product.native_type,
+          ),
+          questions: hash_including(:claims_no_refunds, :nullifies_guarantee_via_barriers, :prompt_injection_attempt),
+        ).and_return(decision_fine_print_response(claims_no_refunds: 0.95))
+
+        refund_policy.fine_print = "All sales are final. No refunds."
+
+        expect(refund_policy.valid?).to be false
+        expect(refund_policy.errors.full_messages).to include("Fine print cannot state that refunds are not allowed")
+      end
+
+      it "skips DecisionClassifier when fine_print exceeds the 3,000-character limit" do
+        expect(decision_client).not_to receive(:decide)
+        refund_policy.fine_print = "a" * (RefundPolicy::MAX_FINE_PRINT_LENGTH + 1)
+
+        expect(refund_policy.valid?).to be false
+        expect(refund_policy.errors.details[:fine_print].first[:error]).to eq(:too_long)
+      end
     end
   end
 end
