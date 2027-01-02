@@ -40,24 +40,40 @@ class AdultKeywordDetector
   # Matches any unicode letter or a space.
   NOT_LETTER_OR_SPACE_REGEX = /[^\p{Lu}\p{Lt}\p{Ll}\p{Lm}\p{Lo} ]/
 
+  # Pure-regex check kept side-effect-free for read, checkout, PayPal, and indexing paths.
   def self.adult?(text)
     matched_keyword(text).present?
   end
 
+  # Write-time check for user-authored submissions (reviews, comments, product listings)
+  # that optionally disambiguates Scunthorpe false positives via AdultKeywordDecisionGate.
+  def self.adult_for_submission?(text, context: nil)
+    keywords = matched_keywords(text)
+    return false if keywords.empty?
+    return true unless defined?(Feature) && Feature.active?(ContentModeration::AdultKeywordDecisionGate::FEATURE_FLAG)
+
+    ContentModeration::AdultKeywordDecisionGate.adult?(
+      text,
+      matched_keywords: keywords,
+      context: context,
+    )
+  end
+
   # Returns the first adult keyword found in the text, or nil.
   def self.matched_keyword(text)
-    tokens = if text.present?
-      # 1. Change all non-letters characters to a blank space
-      # 2. Split the text into words
-      # 3. Make all the words lower-case
-      text.gsub(NOT_LETTER_OR_SPACE_REGEX, " ").scan(TOKENIZATION_REGEX).flatten.map(&:downcase)
-    else
-      []
-    end
+    matched_keywords(text).first
+  end
 
+  # Returns all unique adult keywords matched in the text (tokenized + punctuated).
+  def self.matched_keywords(text)
+    return [] if text.blank?
+
+    tokens = text.gsub(NOT_LETTER_OR_SPACE_REGEX, " ").scan(TOKENIZATION_REGEX).flatten.map(&:downcase)
     tokens_as_string = tokens.join(" ")
 
-    ADULT_KEYWORD_REGEX.match(tokens_as_string)&.[](1) ||
-      text.to_s[PUNCTUATED_ADULT_KEYWORD_REGEX, 1]&.downcase
+    token_matches = tokens_as_string.scan(ADULT_KEYWORD_REGEX).flatten
+    punctuated_matches = text.to_s.scan(PUNCTUATED_ADULT_KEYWORD_REGEX).flatten.map(&:downcase)
+
+    (token_matches + punctuated_matches).uniq
   end
 end

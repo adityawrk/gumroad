@@ -261,4 +261,19 @@ describe ProductReview do
       expect(guest_review.rater_account_name).to be_nil
     end
   end
+
+  describe "UGC moderation callbacks" do
+    it "enqueues ModerateUgcRecordJob when a message arrives on create or update" do
+      Feature.activate(:decision_model_ugc_moderation)
+
+      expect(ModerateUgcRecordJob).not_to receive(:perform_async)
+      star_only = create(:product_review, message: nil)
+
+      expect(ModerateUgcRecordJob).to receive(:perform_async).with("ProductReview", star_only.id).once
+      star_only.update!(message: "Great product!")
+
+      expect(ModerateUgcRecordJob).to receive(:perform_async).with("ProductReview", kind_of(Integer)).once
+      create(:product_review, message: "Immediate message review")
+    end
+  end
 end

@@ -16,6 +16,8 @@ class ProductReviewVideo < ApplicationRecord
   scope :editable, -> { where(approval_status: [:pending_review, :approved]) }
   scope :latest, -> { order(created_at: :desc) }
 
+  after_create_commit :enqueue_ugc_moderation
+
   APPROVAL_STATUES.each do |status|
     define_method("#{status}!".to_sym) do
       ProductReviewVideo.transaction do
@@ -29,4 +31,11 @@ class ProductReviewVideo < ApplicationRecord
       end
     end
   end
+
+  private
+    def enqueue_ugc_moderation
+      return unless Feature.active?(ModerateUgcRecordJob::FEATURE_FLAG)
+
+      ModerateUgcRecordJob.perform_async(self.class.name, id)
+    end
 end

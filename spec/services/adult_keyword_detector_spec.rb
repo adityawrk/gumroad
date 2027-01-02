@@ -42,4 +42,53 @@ describe AdultKeywordDetector do
       expect(described_class.matched_keyword(nil)).to be_nil
     end
   end
+
+  describe ".matched_keywords" do
+    it "returns all unique matched keywords across tokenized and punctuated forms" do
+      expect(described_class.matched_keywords("Granblue Fantasy Pin-Up AB/DL dildo granblue")).to eq(
+        ["granblue", "dildo", "pin-up", "ab/dl"]
+      )
+      expect(described_class.matched_keywords("Yuri Gagarin was a great astronaut")).to eq([])
+      expect(described_class.matched_keywords(nil)).to eq([])
+    end
+  end
+
+  describe ".adult? pure-regex guarantee" do
+    before { Feature.activate(:decision_model_adult_keyword_gate) }
+
+    it "stays pure regex and never calls AdultKeywordDecisionGate even when the flag is active" do
+      expect(ContentModeration::AdultKeywordDecisionGate).not_to receive(:evaluate)
+      expect(ContentModeration::AdultKeywordDecisionGate).not_to receive(:adult?)
+
+      expect(described_class.adult?("Granblue Fantasy Relink boss guide")).to eq(true)
+      expect(described_class.adult?("Regular pottery workshop guide")).to eq(false)
+    end
+  end
+
+  describe ".adult_for_submission?" do
+    context "when :decision_model_adult_keyword_gate is inactive" do
+      it "falls back to pure regex without calling AdultKeywordDecisionGate" do
+        expect(ContentModeration::AdultKeywordDecisionGate).not_to receive(:adult?)
+        expect(described_class.adult_for_submission?("Granblue Fantasy Relink boss guide")).to eq(true)
+        expect(described_class.adult_for_submission?("Regular pottery workshop guide")).to eq(false)
+      end
+    end
+
+    context "when :decision_model_adult_keyword_gate is active" do
+      before { Feature.activate(:decision_model_adult_keyword_gate) }
+
+      it "delegates matched keywords to AdultKeywordDecisionGate with context" do
+        expect(ContentModeration::AdultKeywordDecisionGate).to receive(:adult?)
+          .with("Granblue Fantasy Relink boss guide", matched_keywords: ["granblue"], context: { surface: "product_review" })
+          .and_return(false)
+
+        expect(described_class.adult_for_submission?("Granblue Fantasy Relink boss guide", context: { surface: "product_review" })).to eq(false)
+      end
+
+      it "never calls AdultKeywordDecisionGate when no keyword matches" do
+        expect(ContentModeration::AdultKeywordDecisionGate).not_to receive(:adult?)
+        expect(described_class.adult_for_submission?("Regular pottery workshop guide")).to eq(false)
+      end
+    end
+  end
 end

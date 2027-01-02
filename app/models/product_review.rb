@@ -68,12 +68,15 @@ class ProductReview < ApplicationRecord
   after_save :update_product_review_stat
 
   after_create_commit :notify_seller_of_new_review
+  after_create_commit :enqueue_ugc_moderation
   # The rating autosave creates the row before the buyer has typed, so the message arrives as an
   # update. Scoped to the blank→present transition: edits of existing text stay silent, and a
   # rating-only change never fires this. A distinct method name is load-bearing — Rails registers
   # `after_commit` callbacks by method name, so reusing the create callback's name here would
   # silently replace it.
   after_update_commit :notify_seller_of_arrived_message, if: -> { saved_change_to_message? && saved_change_to_message.first.blank? && message.present? }
+  # Distinct method name from `enqueue_ugc_moderation` for the same Rails `after_commit` reason.
+  after_update_commit :enqueue_ugc_moderation_on_message_change, if: -> { saved_change_to_message? && message.present? && !deleted? }
 
   # The buyer's choice wins over the account identity. A NULL `anonymous` means no choice was made,
   # so reviews written before the column existed keep the identity rule with no backfill.
@@ -119,7 +122,7 @@ class ProductReview < ApplicationRecord
     end
 
     def message_cannot_contain_adult_keywords
-      errors.add(:base, "Adult keywords are not allowed") if AdultKeywordDetector.adult?(message)
+      errors.add(:base, "Adult keywords are not allowed") if AdultKeywordDetector.adult_for_submission?(message, context: { surface: "product_review" })
     end
 
     def notify_seller_of_new_review
@@ -144,5 +147,18 @@ class ProductReview < ApplicationRecord
       return if seller_notified?
 
       ContactingCreatorMailer.review_submitted(id).deliver_later
+    end
+
+    def enqueue_ugc_moderation
+      return if message.blank?
+      return unless Feature.active?(ModerateUgcRecordJob::FEATURE_FLAG)
+
+      ModerateUgcRecordJob.perform_async(self.class.name, id)
+    end
+
+    def enqueue_ugc_moderation_on_message_change
+      return unless Feature.active?(ModerateUgcRecordJob::FEATURE_FLAG)
+
+      ModerateUgcRecordJob.perform_async(self.class.name, id)
     end
 end

@@ -233,4 +233,31 @@ describe Comment do
       expect(Comment.all.map(&:was_alive_before_marking_subtree_deleted).uniq).to match_array([nil])
     end
   end
+
+  describe "UGC moderation callbacks" do
+    let(:commentable) { create(:published_installment) }
+
+    before { Feature.activate(:decision_model_ugc_moderation) }
+
+    it "enqueues ModerateUgcRecordJob on create and edit for user-submitted comments" do
+      comment = build(:comment, commentable:, comment_type: Comment::COMMENT_TYPE_USER_SUBMITTED, content: "Great post!")
+
+      expect(ModerateUgcRecordJob).to receive(:perform_async).with("Comment", kind_of(Integer)).twice
+      comment.save!
+      comment.update!(content: "Edited user comment")
+    end
+
+    it "never enqueues ModerateUgcRecordJob for internal admin notes or team members" do
+      seller = create(:user)
+      team_member = create(:user, is_team_member: true)
+
+      expect(ModerateUgcRecordJob).not_to receive(:perform_async)
+      seller.comments.create!(
+        author_name: ContentModeration::ModerateRecordService::AUTHOR_NAME,
+        comment_type: Comment::COMMENT_TYPE_NOTE,
+        content: "Internal moderation note",
+      )
+      create(:comment, commentable:, author: team_member, comment_type: Comment::COMMENT_TYPE_USER_SUBMITTED, content: "Staff reply")
+    end
+  end
 end

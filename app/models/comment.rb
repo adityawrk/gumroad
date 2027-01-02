@@ -43,6 +43,9 @@ class Comment < ApplicationRecord
 
   before_save :trim_extra_newlines, if: :content_changed?
   after_commit :notify_seller_of_new_comment, on: :create
+  after_create_commit :enqueue_ugc_moderation
+  # Distinct method name from `enqueue_ugc_moderation` so Rails does not replace the create callback.
+  after_update_commit :enqueue_ugc_moderation_on_content_change, if: -> { saved_change_to_content? && content.present? && !deleted? }
 
   scope :with_type_note, -> { where(comment_type: COMMENT_TYPE_NOTE) }
   scope :with_type_payout_note, -> { where(comment_type: COMMENT_TYPE_PAYOUT_NOTE) }
@@ -93,7 +96,7 @@ class Comment < ApplicationRecord
       return if author&.is_team_member?
       return if !author && author_name == ContentModeration::ModerateRecordService::AUTHOR_NAME
 
-      errors.add(:base, "Adult keywords are not allowed") if AdultKeywordDetector.adult?(content)
+      errors.add(:base, "Adult keywords are not allowed") if AdultKeywordDetector.adult_for_submission?(content, context: { surface: "comment" })
     end
 
     def trim_extra_newlines
@@ -115,5 +118,25 @@ class Comment < ApplicationRecord
 
     def authored_by_seller?
       commentable.respond_to?(:seller_id) && commentable.seller_id == author_id
+    end
+
+    def eligible_for_ugc_moderation?
+      Feature.active?(ModerateUgcRecordJob::FEATURE_FLAG) &&
+        user_submitted? &&
+        !author&.is_team_member? &&
+        content.present? &&
+        !deleted?
+    end
+
+    def enqueue_ugc_moderation
+      return unless eligible_for_ugc_moderation?
+
+      ModerateUgcRecordJob.perform_async(self.class.name, id)
+    end
+
+    def enqueue_ugc_moderation_on_content_change
+      return unless eligible_for_ugc_moderation?
+
+      ModerateUgcRecordJob.perform_async(self.class.name, id)
     end
 end

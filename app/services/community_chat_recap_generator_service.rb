@@ -6,6 +6,7 @@ class CommunityChatRecapGeneratorService
   MIN_SUMMARY_BULLET_POINTS = 1
   MAX_SUMMARY_BULLET_POINTS = 5
   OPENAI_REQUEST_TIMEOUT_IN_SECONDS = 10
+  PREFILTER_FEATURE_FLAG = :decision_model_chat_recap_prefilter
   DAILY_SUMMARY_SYSTEM_PROMPT = <<~PROMPT
     You are an AI assistant that creates concise, informative daily summaries of community chat conversations.
 
@@ -41,13 +42,14 @@ class CommunityChatRecapGeneratorService
     If there are very few daily summaries, keep the weekly summary brief but informative.
   PROMPT
 
-  def initialize(community_chat_recap:)
+  def initialize(community_chat_recap:, decision_client: nil)
     @community_chat_recap = community_chat_recap
     @community = community_chat_recap.community
     @recap_run = community_chat_recap.community_chat_recap_run
     @recap_frequency = recap_run.recap_frequency
     @from_date = recap_run.from_date
     @to_date = recap_run.to_date
+    @decision_client = decision_client
   end
 
   def process
@@ -75,7 +77,7 @@ class CommunityChatRecapGeneratorService
       community_chat_recap.assign_attributes(
         seller: community.seller,
         summary:,
-        summarized_message_count: messages.size,
+        summarized_message_count: summary.present? ? messages.size : 0,
         input_token_count:,
         output_token_count:,
         status: "finished",
@@ -106,7 +108,10 @@ class CommunityChatRecapGeneratorService
     end
 
     def generate_daily_summary(messages)
-      formatted_messages = messages.map do |message|
+      messages_for_summary = prefilter_messages_for_daily_summary(messages)
+      return ["", 0, 0] if messages_for_summary.blank?
+
+      formatted_messages = messages_for_summary.map do |message|
         timestamp = message.created_at.strftime("%Y-%m-%d %H:%M:%S")
         "[#{timestamp}] [Name: #{message.user.display_name}] #{message.user.id == community.seller_id ? "[CREATOR]" : ""}: #{message.content}"
       end.join("\n\n")
@@ -114,7 +119,7 @@ class CommunityChatRecapGeneratorService
       Rails.logger.info("Formatted messages used for generating daily summary: #{formatted_messages}") if Rails.env.development?
 
       with_retries("daily summary") do
-        response = OpenAI::Client.new.chat(
+        response = OpenAI::Client.new(request_timeout: OPENAI_REQUEST_TIMEOUT_IN_SECONDS).chat(
           parameters: {
             model: "gpt-6-luna",
             reasoning_effort: "none",
@@ -134,6 +139,44 @@ class CommunityChatRecapGeneratorService
 
         [summary, input_token_count, output_token_count]
       end
+    end
+
+    def prefilter_messages_for_daily_summary(messages)
+      return messages unless Feature.active?(PREFILTER_FEATURE_FLAG)
+
+      all_messages = messages.to_a
+      filtered = ContentModeration::UgcModerationService.filter_chat_messages_for_recap(
+        all_messages,
+        client: @decision_client,
+        seller_id: community.seller_id,
+        include_unanswered_questions: false,
+      )
+
+      flagged = Array(filtered[:flagged_messages])
+      if flagged.present?
+        Rails.logger.warn(
+          "CommunityChatRecapGeneratorService filtered #{flagged.size} toxic/spam message(s) " \
+          "(recap ID: #{community_chat_recap.id}, community ID: #{community.id})"
+        )
+      end
+
+      substantive = Array(filtered[:substantive_messages])
+      if filtered[:partial_failure]
+        combined = substantive + Array(filtered[:unscreened_messages])
+        return combined if combined.present?
+      elsif substantive.present?
+        return substantive
+      end
+
+      # Never re-inject flagged toxic/spam messages when falling back from empty substantive output.
+      non_flagged = all_messages - flagged
+      non_flagged.present? ? non_flagged : []
+    rescue DecisionModels::Error => e
+      Rails.logger.warn(
+        "CommunityChatRecapGeneratorService prefilter failed, falling back to unfiltered messages " \
+        "(recap ID: #{community_chat_recap.id}): #{e.class}: #{e.message}"
+      )
+      messages
     end
 
     def generate_weekly_summary(daily_recaps)
