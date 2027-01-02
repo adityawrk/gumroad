@@ -57,6 +57,7 @@ class Link < ApplicationRecord
           ActionView::Helpers::NumberHelper, TimestampScopes, ExternalId,
           WithFileProperties, JsonData, Deletable, WithProductFiles, WithCdnUrl, MaxPurchaseCount,
           Integrations, Product::StaffPicked, RichContents, Product::Sorting, Product::CreationLimit
+  include Product::ProhibitedTriage
 
   has_cdn_url :description
 
