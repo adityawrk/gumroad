@@ -211,27 +211,40 @@ class ContentModeration::ModerateRecordService
 
     ai_results = run_ai_strategies(content)
     flagged = ai_results.select { |r| r.status == "flagged" }
+    decision_result = ai_results.find { |r| r.respond_to?(:decision_scores) && r.decision_scores.present? }
 
     # Judgment-preset flags (spam, off-platform fulfillment, and adult content the
     # model judged on text alone) that didn't reproduce when PromptStrategy
-    # resampled them. They don't block the publish, but we still leave a note so
-    # the flag rate and false-positive rate can be measured against blocked
-    # publishes.
+    # resampled them, or landed in DecisionPromptStrategy's review/allow-guard
+    # band. They don't block the publish, but we still leave a note so the flag
+    # rate and false-positive rate can be measured against blocked publishes.
     audit_reasons = ai_results.flat_map { |r| r.respond_to?(:audit_reasoning) ? Array(r.audit_reasoning) : [] }
 
     reasons = flagged.flat_map(&:reasoning)
 
     # Order matters: `spam_flag_should_not_block?` can spend a two-second storage budget and
     # log a "ran out of time" warning, so never ask it unless there is a spam flag to downgrade.
+    downgraded_from_decision = false
     if reasons.any? { |r| spam_reason?(r) } && spam_flag_should_not_block?
       downgraded, reasons = reasons.partition { |r| spam_reason?(r) }
+      downgraded_from_decision = decision_result.present? && downgraded.any? { |r| Array(decision_result.reasoning).include?(r) }
       audit_reasons += downgraded.map { |r| "#{r} (#{spam_downgrade_note_reason})" }
     end
 
-    leave_admin_comment(audit_reasons, blocked: false) if audit_reasons.any?
+    if audit_reasons.any?
+      audit_rationale_context =
+        if decision_result.present? && (Array(decision_result.audit_reasoning).any? || downgraded_from_decision)
+          build_rationale_context(content:, reasons: audit_reasons, decision_scores: decision_result.decision_scores, blocked: false)
+        end
+      leave_admin_comment(audit_reasons, blocked: false, rationale_context: audit_rationale_context)
+    end
 
     if reasons.any?
-      leave_admin_comment(reasons)
+      blocked_rationale_context =
+        if decision_result.present? && (reasons & Array(decision_result.reasoning)).any?
+          build_rationale_context(content:, reasons:, decision_scores: decision_result.decision_scores, blocked: true)
+        end
+      leave_admin_comment(reasons, rationale_context: blocked_rationale_context)
       # A page/post spam flag still standing here survived `spam_flag_should_not_block?`,
       # which for those types means the seller has no storefront.
       empty_storefront = entity_type.in?(%i[page post]) && reasons.any? { |r| spam_reason?(r) }
@@ -445,6 +458,13 @@ class ContentModeration::ModerateRecordService
     end
 
     def run_ai_strategies(content)
+      prompt_strategy_class =
+        if Feature.active?(:decision_model_prompt_moderation)
+          ContentModeration::Strategies::DecisionPromptStrategy
+        else
+          ContentModeration::Strategies::PromptStrategy
+        end
+
       strategies = [
         ContentModeration::Strategies::ClassifierStrategy.new(
           text: content.text,
@@ -460,7 +480,7 @@ class ContentModeration::ModerateRecordService
         # text-only adult-content flag block only when it reproduces on resampling;
         # a lone flag is returned as audit_reasoning and recorded as a non-blocking
         # note instead (see `check` above).
-        ContentModeration::Strategies::PromptStrategy.new(
+        prompt_strategy_class.new(
           text: content.text,
           image_urls: content.image_urls,
           corroborate_judgment_flags: true,
@@ -510,7 +530,7 @@ class ContentModeration::ModerateRecordService
     # `blocked: false` records a flag that did not stop the publish (e.g. a
     # spam flag that failed corroboration) so admins can still review it and
     # so downgraded flags stay countable against blocked ones.
-    def leave_admin_comment(reasons, blocked: true)
+    def leave_admin_comment(reasons, blocked: true, rationale_context: nil)
       return if user.blank?
       # The dry-run preview endpoints validate an unsaved candidate to tell an
       # agent what a publish WOULD do. Nothing was published, so a note here
@@ -534,9 +554,24 @@ class ContentModeration::ModerateRecordService
       # would erase a synchronously created comment. The Sidekiq push happens
       # outside the DB transaction, so the note survives. The job also
       # dedupes identical notes within ADMIN_COMMENT_DEDUP_WINDOW.
-      ContentModerationAdminCommentJob.perform_async(user.id, content)
+      if rationale_context.present?
+        ContentModerationAdminCommentJob.perform_async(user.id, content, rationale_context)
+      else
+        ContentModerationAdminCommentJob.perform_async(user.id, content)
+      end
     rescue StandardError => e
       Rails.logger.error("ContentModeration failed to leave admin comment: #{e.message}")
+    end
+
+    def build_rationale_context(content:, reasons:, decision_scores:, blocked:)
+      {
+        "entity_type" => entity_type.to_s,
+        "blocked" => blocked,
+        "reasons" => Array(reasons),
+        "primary_violation" => decision_scores["primary_violation"],
+        "scores" => decision_scores["scores"],
+        "text_excerpt" => content.text.to_s.truncate(1_500),
+      }
     end
 
     def user

@@ -1288,4 +1288,94 @@ RSpec.describe ContentModeration::ModerateRecordService, :vcr do
       expect(message).to end_with("It also looks like this product contains sexual content.")
     end
   end
+
+  context "when :decision_model_prompt_moderation is enabled" do
+    before do
+      Feature.activate(:decision_model_prompt_moderation)
+    end
+
+    it "uses DecisionPromptStrategy alongside ClassifierStrategy and passes rationale_context on flags" do
+      decision_result = ContentModeration::Strategies::DecisionPromptStrategy::Result.new(
+        status: "flagged",
+        reasoning: ["adult_content: decision p=0.94"],
+        audit_reasoning: ["spam (review): decision p=0.61"],
+        decision_scores: {
+          "primary_violation" => "adult_content",
+          "scores" => { "adult_content" => 0.94, "spam" => 0.61 },
+        },
+      )
+      expect(ContentModeration::Strategies::PromptStrategy).not_to receive(:new)
+      expect(ContentModeration::Strategies::ClassifierStrategy).to receive(:new).and_return(
+        instance_double(
+          ContentModeration::Strategies::ClassifierStrategy,
+          perform: strategy_result.new(status: "compliant", reasoning: []),
+        )
+      )
+      expect(ContentModeration::Strategies::DecisionPromptStrategy).to receive(:new)
+        .with(hash_including(corroborate_judgment_flags: true, check_off_platform_fulfillment: true))
+        .and_return(
+          instance_double(ContentModeration::Strategies::DecisionPromptStrategy, perform: decision_result)
+        )
+
+      ContentModerationAdminCommentJob.clear
+      result = described_class.check(product, :product)
+
+      expect(result.passed).to eq(false)
+      expect(result.reasons).to eq(["adult_content: decision p=0.94"])
+      expect(ContentModerationAdminCommentJob.jobs.size).to eq(2)
+      ContentModerationAdminCommentJob.jobs.each do |job|
+        expect(job["args"].size).to eq(3)
+        expect(job["args"][2]).to include("primary_violation" => "adult_content", "scores" => { "adult_content" => 0.94, "spam" => 0.61 })
+      end
+    end
+
+    it "passes rationale_context when a DecisionPromptStrategy spam flag is downgraded for a product with deliverables" do
+      product.product_files << uploaded_file
+      product.save!
+      decision_result = ContentModeration::Strategies::DecisionPromptStrategy::Result.new(
+        status: "flagged",
+        reasoning: ["spam: decision p=0.92"],
+        audit_reasoning: [],
+        decision_scores: { "primary_violation" => "spam", "scores" => { "spam" => 0.92 } },
+      )
+      allow(ContentModeration::Strategies::DecisionPromptStrategy).to receive(:new).and_return(
+        instance_double(ContentModeration::Strategies::DecisionPromptStrategy, perform: decision_result)
+      )
+
+      ContentModerationAdminCommentJob.clear
+      result = described_class.check(product.reload, :product)
+
+      expect(result.passed).to eq(true)
+      expect(ContentModerationAdminCommentJob.jobs.size).to eq(1)
+      expect(ContentModerationAdminCommentJob.jobs.first["args"].size).to eq(3)
+      expect(ContentModerationAdminCommentJob.jobs.first["args"][2]["blocked"]).to eq(false)
+    end
+
+    it "does NOT pass rationale_context when only ClassifierStrategy flags and DecisionPromptStrategy is compliant" do
+      allow(ContentModeration::Strategies::ClassifierStrategy).to receive(:new).and_return(
+        instance_double(
+          ContentModeration::Strategies::ClassifierStrategy,
+          perform: strategy_result.new(status: "flagged", reasoning: ["OpenAI moderation flagged: violence"]),
+        )
+      )
+      allow(ContentModeration::Strategies::DecisionPromptStrategy).to receive(:new).and_return(
+        instance_double(
+          ContentModeration::Strategies::DecisionPromptStrategy,
+          perform: ContentModeration::Strategies::DecisionPromptStrategy::Result.new(
+            status: "compliant",
+            reasoning: [],
+            audit_reasoning: [],
+            decision_scores: { "primary_violation" => "none", "scores" => { "spam" => 0.02 } },
+          ),
+        )
+      )
+
+      ContentModerationAdminCommentJob.clear
+      result = described_class.check(product, :product)
+
+      expect(result.passed).to eq(false)
+      expect(ContentModerationAdminCommentJob.jobs.size).to eq(1)
+      expect(ContentModerationAdminCommentJob.jobs.first["args"].size).to eq(2)
+    end
+  end
 end
